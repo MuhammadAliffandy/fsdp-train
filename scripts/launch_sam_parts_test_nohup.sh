@@ -19,11 +19,6 @@ GPU_MEMORY_GIB="${SAM_TEST_GPU_MEMORY_GIB:-24}"
 if [[ ! "$GPU_MEMORY_GIB" =~ ^[1-9][0-9]*$ ]] || (( GPU_MEMORY_GIB > 24 )); then
   echo 'SAM_TEST_GPU_MEMORY_GIB must be an integer from 1 to 24.' >&2; exit 2
 fi
-GPU_ARGS=(--gpu-id "${GPU_ID:-auto}" --output "$LOG/$NAME.gpu.json"
-  --min-free-gib 48 --exclude "${EXCLUDE_GPU_IDS:-0}" --memory-budget-gib "$GPU_MEMORY_GIB" --reserve-gib 16)
-if [[ "${ALLOW_GPU_SHARING:-0}" == 1 ]]; then GPU_ARGS+=(--allow-sharing); fi
-CUDA_VISIBLE_DEVICES="$(python scripts/fsdp_research_gpu.py "${GPU_ARGS[@]}")"
-export CUDA_VISIBLE_DEVICES
 THREADS="${SAM_TEST_CPU_THREADS:-4}"
 if [[ ! "$THREADS" =~ ^[0-9]+$ ]] || (( THREADS < 1 || THREADS > 64 )); then
   echo 'SAM_TEST_CPU_THREADS must be an integer from 1 to 64.' >&2; exit 2
@@ -38,6 +33,20 @@ export FSDP_RESEARCH_GPU_MEMORY_GIB="$GPU_MEMORY_GIB" OMP_NUM_THREADS="$THREADS"
 export ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS="$THREADS" PYTHONFAULTHANDLER=1
 export MPLCONFIGDIR="$LOG/.mpl-cache"
 mkdir -p "$MPLCONFIGDIR"
+if [[ "${SAM_TEST_USE_CACHE:-0}" == 1 ]]; then
+  CACHE="${SAM_TEST_CACHE_DIR:-$PROJECT_DIR/outputs/private/sam_parts_test_cache_v1}"
+  ln -sfn "$NAME.cache.log" "$LOG/latest.cache.log"
+  echo "Preparing/verifying CPU test cache before selecting a GPU: $CACHE"
+  CUDA_VISIBLE_DEVICES="" python -u scripts/prepare_sam_parts_test_cache.py \
+    --source-root "$SOURCE" --output "$CACHE" --cpu-threads "$THREADS" --resume \
+    2>&1 | tee "$LOG/$NAME.cache.log"
+  EVALUATION_ARGS+=(--cache-dir "$CACHE")
+fi
+GPU_ARGS=(--gpu-id "${GPU_ID:-auto}" --output "$LOG/$NAME.gpu.json"
+  --min-free-gib 48 --exclude "${EXCLUDE_GPU_IDS:-0}" --memory-budget-gib "$GPU_MEMORY_GIB" --reserve-gib 16)
+if [[ "${ALLOW_GPU_SHARING:-0}" == 1 ]]; then GPU_ARGS+=(--allow-sharing); fi
+CUDA_VISIBLE_DEVICES="$(python scripts/fsdp_research_gpu.py "${GPU_ARGS[@]}")"
+export CUDA_VISIBLE_DEVICES
 OUTPUT="$PROJECT_DIR/outputs/private/$NAME"
 nohup python -u scripts/watch_sam_parts_test_process.py --record-prefix "$LOG/$NAME" -- \
   python -u scripts/run_sam_parts_test_observed.py --signal-report "$LOG/$NAME.signal.json" -- \

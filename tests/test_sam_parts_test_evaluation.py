@@ -189,18 +189,26 @@ class TestLauncherAndReport(unittest.TestCase):
             binary.mkdir()
             python = binary / 'python'
             python.write_text('#!/usr/bin/env bash\n'
+                              'if [[ "$*" == *prepare_sam_parts_test_cache.py* ]]; then\n'
+                              '  printf "%s\\n" cache >> "$CAPTURE_ORDER"\n'
+                              '  printf "%s\\n" "$CUDA_VISIBLE_DEVICES" > "$CAPTURE_CACHE_CUDA"\n'
+                              '  exit 0\n'
+                              'fi\n'
                               'if [[ "$*" == *fsdp_research_gpu.py* ]]; then\n'
+                              '  printf "%s\\n" gpu >> "$CAPTURE_ORDER"\n'
                               '  printf "%s\\n" "$@" > "$CAPTURE_GPU_ARGS"\n'
                               '  printf "%s\\n" GPU-fixture\n'
                               '  exit 0\n'
                               'fi\n'
+                              'printf "%s\\n" evaluation >> "$CAPTURE_ORDER"\n'
                               'printf "%s\\n" "$FSDP_RESEARCH_GPU_MEMORY_GIB" "$OMP_NUM_THREADS" "$@" > "$CAPTURE_EVAL_ARGS"\n')
             python.chmod(0o755)
             env = {**os.environ, 'PATH': str(binary) + os.pathsep + os.environ['PATH'],
                    'FSDP_SOURCE_ROOT': str(source), 'CONDA_DEFAULT_ENV': 'fsdp-med3d',
                    'SAM_TEST_GPU_MEMORY_GIB': '8', 'SAM_TEST_CPU_THREADS': '2',
                    'SAM_TEST_RELEASE_CACHE': '1', 'CAPTURE_GPU_ARGS': str(root / 'gpu_args'),
-                   'CAPTURE_EVAL_ARGS': str(root / 'eval_args')}
+                   'CAPTURE_EVAL_ARGS': str(root / 'eval_args'), 'SAM_TEST_USE_CACHE': '1',
+                   'CAPTURE_ORDER': str(root / 'order'), 'CAPTURE_CACHE_CUDA': str(root / 'cache_cuda')}
             result = subprocess.run(['bash', str(root / 'scripts' / launcher.name)], env=env,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -209,6 +217,9 @@ class TestLauncherAndReport(unittest.TestCase):
             evaluation = (root / 'eval_args').read_text().splitlines()
             self.assertEqual(evaluation[:2], ['8', '2'])
             self.assertIn('--release-cache', evaluation)
+            self.assertIn('--cache-dir', evaluation)
+            self.assertEqual((root / 'order').read_text().splitlines(), ['cache', 'gpu', 'evaluation'])
+            self.assertEqual((root / 'cache_cuda').read_text().strip(), '')
 
     def test_stage_records_survive_before_patient_finishes(self):
         import json

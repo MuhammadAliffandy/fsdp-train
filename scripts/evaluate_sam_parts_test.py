@@ -183,7 +183,7 @@ def move_model(model, device, staged=False, pause_seconds=0., progress=None):
 
 
 def compose_prediction(model, case, proof, device, seed, index, progress=None, class_pause_seconds=0.,
-                       release_cache=False):
+                       release_cache=False, sample_loader=None):
     from fsdp_research_model import run_sample
     prediction = np.zeros(tuple(case['native']['size']), np.uint8)
     best = np.zeros(prediction.shape, np.float32)
@@ -192,7 +192,8 @@ def compose_prediction(model, case, proof, device, seed, index, progress=None, c
             continue
         if progress:
             progress('class_preparation', case=case['case'], label=label)
-        sample = views.make_view(case, label, proof['plans'][str(label)], proof['normalization'])
+        sample = (views.make_view(case, label, proof['plans'][str(label)], proof['normalization'])
+                  if sample_loader is None else sample_loader(label))
         if sample['metadata']['target_retention'] < 1 - 1e-6:
             raise ValueError(f'{case["case"]}/{label}: train-frozen field truncates test target; no grid retuning')
         with torch.inference_mode():
@@ -262,8 +263,18 @@ def evaluate(args):
                      pytorch_allocator_budget_gib=os.environ.get('FSDP_RESEARCH_GPU_MEMORY_GIB'),
                      device=args.device, precision='CUDA BF16 autocast; FP32 stored weights')
     config, summary, proof, source_config, records = frozen_inputs(args)
+    cache = None
+    if args.cache_dir is not None:
+        from sam_parts_test_cache import contract, validate_cache, load_native, load_sample
+        cache = validate_cache(args.cache_dir, contract(config, summary, proof), records, verify=False)
+        execution.update(cache_dir=str(args.cache_dir.resolve()),
+                         cache_manifest_sha256=views.digest(args.cache_dir / 'prepared.json'))
     output = args.output.resolve()
-    for protected in (args.run_dir.resolve(), args.source_root.resolve(), Path(proof['prepared_path']).resolve().parent.parent):
+    protected_roots = [args.run_dir.resolve(), args.source_root.resolve(),
+                       Path(proof['prepared_path']).resolve().parent.parent]
+    if args.cache_dir is not None:
+        protected_roots.append(args.cache_dir.resolve())
+    for protected in protected_roots:
         if output == protected or output.is_relative_to(protected):
             raise ValueError('Output must be separate from source datasets and trained runs')
     if output.exists():
@@ -273,7 +284,7 @@ def evaluate(args):
         raise ValueError('Need at least12GiBfree for native exports; no input files are removed')
     output.mkdir()
     record_stage(output, 'preflight', execution=execution)
-    inputs = inspect_inputs(args, records, config['mapping'])
+    inputs = inspect_inputs(args, records, config['mapping']) if cache is None else cache['inputs']
     record_stage(output, 'preflight_complete', verified_patients=len(inputs))
     physical.save(output / 'inputs.json', inputs)
     physical.save(output / 'config.json', dict(checkpoint_sha256=summary['checkpoint_sha256'],
@@ -283,7 +294,7 @@ def evaluate(args):
         execution=execution,
         code_sha256={n: views.digest(Path(__file__).with_name(n)) for n in (
             'evaluate_sam_parts_test.py', 'sam_parts_visual_report.py', 'run_sam_parts_test_observed.py',
-            'fsdp_signal_provenance.py')}))
+            'fsdp_signal_provenance.py', 'sam_parts_test_cache.py')}))
     device = torch.device(args.device)
     record_stage(output, 'checking_cuda')
     if device.type != 'cuda' or not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
@@ -316,15 +327,21 @@ def evaluate(args):
     for index, (record, entry) in enumerate(zip(records, inputs), 1):
         alias = entry['case']
         record_stage(output, 'case_input_verification', case=alias)
-        for key, path in entry['paths'].items():
-            if views.digest(Path(path)) != entry['sha256'][key]:
-                raise ValueError(f'{alias}: input changed after preflight')
         record_stage(output, 'loading_case', case=alias)
-        image, case = load_case(record, alias, entry['paths'])
+        sample_loader = None
+        if cache is None:
+            for key, path in entry['paths'].items():
+                if views.digest(Path(path)) != entry['sha256'][key]:
+                    raise ValueError(f'{alias}: input changed after preflight')
+            image, case = load_case(record, alias, entry['paths'])
+        else:
+            cached_patient = cache['patients'][index - 1]
+            image, case = load_native(args.cache_dir, cached_patient)
+            sample_loader = lambda label: load_sample(args.cache_dir, cached_patient, label)
         prediction = compose_prediction(model, case, proof, device, 2026, index,
                                         progress=lambda stage, **detail: record_stage(output, stage, **detail),
                                         class_pause_seconds=args.class_pause_seconds,
-                                        release_cache=args.release_cache)
+                                        release_cache=args.release_cache, sample_loader=sample_loader)
         truth = np.where(np.isin(case['native_target'], views.LABELS), case['native_target'], 0).astype(np.uint8)
         record_stage(output, 'scoring_case', case=alias)
         rows = measure(alias, truth, prediction, config['mapping'], case['native']['spacing'])
@@ -384,14 +401,20 @@ def evaluate(args):
                           images_archive=str(archive), native_volumes=str(output / 'volumes')), indent=2), flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def frozen_parser(description):
+    parser = argparse.ArgumentParser(description=description)
     project = Path(__file__).resolve().parents[1]
     parser.add_argument('--run-dir', type=Path, default=project / 'runs/sam_other_parts_20261127T084702Z_384068')
     parser.add_argument('--audit', type=Path, default=project / 'logs/sam_other_parts/sam_other_parts_20261127T084702Z_384068.audit.json')
     parser.add_argument('--manifest', type=Path, default=project / 'data/processed/private/fsdp/manifest.json')
     parser.add_argument('--source-root', type=Path, required=True)
+    return parser
+
+
+def main():
+    parser = frozen_parser(__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--cache-dir', type=Path)
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--staged-load', action='store_true')
     parser.add_argument('--release-cache', action='store_true')
@@ -403,6 +426,8 @@ def main():
         if not np.isfinite(getattr(args, name)) or not 0 <= getattr(args, name) <= 10:
             parser.error(f'--{name.replace("_", "-")} must be between 0 and 10 seconds')
     args.source_root = args.source_root.expanduser().resolve()
+    if args.cache_dir is not None:
+        args.cache_dir = args.cache_dir.expanduser().resolve()
     existed = args.output.exists()
     try:
         evaluate(args)

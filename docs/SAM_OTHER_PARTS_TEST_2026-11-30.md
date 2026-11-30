@@ -11,7 +11,26 @@ GPU_ID=auto bash scripts/launch_sam_parts_test_nohup.sh
 tail -n 60 -f logs/sam_parts_test/latest.log
 ```
 
-The launcher excludes physical GPU0 by default and requires an idle GPU with 48GiB free. To use another eligible physical device, set `GPU_ID` to its index. Sharing is enabled only with `ALLOW_GPU_SHARING=1`; the free-memory check still applies. No other process is stopped. GPU selection is a launch-time check, not a reservation. The visible process GPU is capped at24GiB. Existing training jobs and trained source checkpoints are not modified.
+The launcher excludes physical GPU0 by default and requires an idle GPU with 48GiB free. To use another eligible physical device, set `GPU_ID` to its index. Sharing is enabled only with `ALLOW_GPU_SHARING=1`; the free-memory check still applies. No other process is stopped. GPU selection is a launch-time check, not a reservation. The default PyTorch allocator cap is24GiB, configurable as described below. Existing training jobs and trained source checkpoints are not modified.
+
+## CPU test cache before GPU launch
+
+Set `SAM_TEST_USE_CACHE=1` to separate test preprocessing from GPU inference. The launcher first runs `prepare_sam_parts_test_cache.py` with an empty `CUDA_VISIBLE_DEVICES`, before GPU selection or evaluator startup. It uses the original test preflight and frozen training plans/normalization, saves each full native CT/17-class GT/geometry once and each GT-present non-FSDP class view as a CPU `.pt` file, like the training view cache. No model is built, no CUDA API is called by preparation and no optimizer is created. This remains GT-assisted evaluation; caching GT does not make inference automatic.
+
+```bash
+GPU_ID=3 FSDP_SOURCE_ROOT="$HOME/raid/normal case_86" \
+SAM_TEST_USE_CACHE=1 SAM_TEST_CPU_THREADS=2 \
+SAM_TEST_STAGED_LOAD=1 SAM_TEST_GPU_MEMORY_GIB=8 SAM_TEST_RELEASE_CACHE=1 \
+bash scripts/launch_sam_parts_test_nohup.sh
+```
+
+The default cache is `outputs/private/sam_parts_test_cache_v1`; `SAM_TEST_CACHE_DIR` overrides it. The CPU phase runs in the foreground and logs to `logs/sam_parts_test/latest.cache.log`. GPU selection and background inference start only after cache preparation/verification succeeds. The evaluator receives `--cache-dir`, verifies the completed20-patient cache contract, and reads each native case and class view lazily with checksum checks. It does not reopen or resample original CT/GT files during GPU evaluation. Existing final scoring, native exports and patient gallery remain active.
+
+The cache contract binds the checkpoint, manifest, training audit, mapping, plans, normalization and preprocessing code. Files and JSON records are written by temporary-file replacement. A per-patient record is committed only after all of its views finish; interrupted preparation can resume at the first unfinished patient. A file lock prevents simultaneous preparation of one cache. The launcher passes `--resume`; this resumes CPU staging only and never restarts a terminated GPU evaluator. Completed caches are checksum-verified and reused. Incompatible contracts or corrupted completed files fail rather than being silently rebuilt. Use a separate cache directory for intentionally changed preprocessing. Original input hashes and unused-label naming differences are retained in the prepared manifest.
+
+At least12GiBofdiskspace is preserved before each tensor write for later exports; full cache size depends on native scan dimensions and annotated class count. Partial completed patients are retained if space runs short. No patient is dropped or grid retuned to make the cache fit. Cache, images, patient metadata and model outputs remain private and ignored by Git.
+
+Local synthetic fixtures verify20-patient/40-view coverage, CPU-only preparation, native CT/GT/geometry preservation, exact real-preprocessing tensor roundtrip, unchanged five-point seeds/composed predictions, interrupted preparation recovery and rejection of corruption/changed contracts/missing classes. Launcher checks verify CPU preparation precedes GPU selection and that preparation failure starts no GPU evaluation. Full model CUDA parity, actual cache size, test scores and the root-SIGTERM cause still require DGX verification.
 
 ## Optional staged model transfer
 
@@ -50,7 +69,7 @@ Each class still uses the full frozen model and grid. If one class needs more th
 - The selected non-FSDP run is `sam_other_parts_20261127T084702Z_384068`. Its `model_best.pth` must match the validation summary checksum and checkpoint metadata.
 - The training audit, manifest checksum, class mapping, computational helper hashes, SAM source, foundation configuration and package versions are verified.
 - CT is read from the existing processed native CT when available, with the raw dataset as fallback. Native scalar image geometry must match the raw multiclass GT. CT must be finite and nonconstant, and must not consist entirely of label IDs0..17.
-- GT is read from the raw dataset's `labelsTr`, and mapping from its `ColorTable`. Names must match the training mapping for every label with any native GT voxels. A different name on a label with exactly zero native voxels is retained as source metadata and recorded in `inputs.json` and `summary.json`; no voxel labels or ColorTables are edited. RFSDP/LFSDP voxel counts must match the frozen manifest. Every source file is hashed at preflight and checked again before inference.
+- GT is read from the raw dataset's `labelsTr`, and mapping from its `ColorTable`. Names must match the training mapping for every label with any native GT voxels. A different name on a label with exactly zero native voxels is retained as source metadata and recorded in `inputs.json` and `summary.json`; no voxel labels or ColorTables are edited. RFSDP/LFSDP voxel counts must match the frozen manifest. In direct mode each source file is hashed at preflight and checked again before inference. In cache mode original files are verified during CPU staging, their hashes are retained, and staged file hashes are checked before cached data are loaded for inference.
 - All20patients pass preflight before the model is loaded. A missing, mismatched or unscorable patient stops evaluation; no patient is silently removed.
 
 ## Protocol
