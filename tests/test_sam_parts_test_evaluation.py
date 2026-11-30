@@ -16,6 +16,39 @@ import fsdp_research_model
 
 
 class TestInputs(unittest.TestCase):
+    def test_naming_difference_is_recorded_only_when_class_has_zero_voxels(self):
+        expected = {str(i): f'CLASS{i}' for i in range(1, 18)}
+        expected.update({'2': 'RANC', '3': 'RSAC'})
+        actual = {**expected, '3': 'RANC'}
+        target = np.array([0, 1, 2, 2, 9], np.uint8)
+        before = target.copy()
+        differences = evaluator.verify_case_mapping(actual, expected, target, 'test_06')
+        self.assertEqual(differences, [dict(label=3, source_name='RANC', training_name='RSAC', target_voxels=0)])
+        np.testing.assert_array_equal(target, before)
+        self.assertEqual(actual['3'], 'RANC')
+
+    def test_name_difference_for_present_class_is_rejected(self):
+        expected = {str(i): f'CLASS{i}' for i in range(1, 18)}
+        for label in (1, 3, 9):
+            actual = {**expected, str(label): 'DIFFERENT_STRUCTURE'}
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'annotation review required'):
+                evaluator.verify_case_mapping(actual, expected, np.array([0, label], np.uint8), 'test_06')
+
+    def test_preflight_preserves_patient_and_records_unused_mapping_difference(self):
+        from types import SimpleNamespace
+        expected = {str(i): f'CLASS{i}' for i in range(1, 18)}
+        actual = {**expected, '3': 'OTHER_NAME'}
+        args = SimpleNamespace(manifest=Path('/fixture/manifest.json'), source_root=Path('/fixture/data'))
+        record = dict(patient_id='example', source_image='example.nii.gz', source_label='example-label.nii.gz')
+        with patch.object(evaluator, 'first_file', return_value=Path('/fixture/input.nii.gz')), \
+             patch.object(evaluator, 'mapping_at', return_value=actual), \
+             patch.object(evaluator, 'load_case', return_value=(None, dict(native_target=np.array([0, 2], np.uint8)))), \
+             patch.object(evaluator.views, 'digest', return_value='checksum'):
+            entries = evaluator.inspect_inputs(args, [record], expected)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]['class_voxels']['2'], 1)
+        self.assertEqual(entries[0]['unused_class_mapping_differences'][0]['label'], 3)
+
     def test_original_mapping_requires_all_classes_and_no_duplicate_ids(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'colors.csv'

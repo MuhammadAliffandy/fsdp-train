@@ -19,7 +19,7 @@ The launcher excludes physical GPU0 by default and requires an idle GPU with 48G
 - The selected non-FSDP run is `sam_other_parts_20261127T084702Z_384068`. Its `model_best.pth` must match the validation summary checksum and checkpoint metadata.
 - The training audit, manifest checksum, class mapping, computational helper hashes, SAM source, foundation configuration and package versions are verified.
 - CT is read from the existing processed native CT when available, with the raw dataset as fallback. Native scalar image geometry must match the raw multiclass GT. CT must be finite and nonconstant, and must not consist entirely of label IDs0..17.
-- GT is read from the raw dataset's `labelsTr`, and mapping from its `ColorTable`. RFSDP/LFSDP voxel counts must match the frozen manifest. Every source file is hashed at preflight and checked again before inference.
+- GT is read from the raw dataset's `labelsTr`, and mapping from its `ColorTable`. Names must match the training mapping for every label with any native GT voxels. A different name on a label with exactly zero native voxels is retained as source metadata and recorded in `inputs.json` and `summary.json`; no voxel labels or ColorTables are edited. RFSDP/LFSDP voxel counts must match the frozen manifest. Every source file is hashed at preflight and checked again before inference.
 - All20patients pass preflight before the model is loaded. A missing, mismatched or unscorable patient stops evaluation; no patient is silently removed.
 
 ## Protocol
@@ -43,3 +43,5 @@ The launcher prints a unique directory under `outputs/private/sam_parts_test_*`;
 `failure.json` and `progress.json` identify incomplete runs. Existing output directories are never overwritten. The script requires12GiBfree at startup and checks the2GiBfloor between patient exports.
 
 Local verification: seven CPU tests cover source mappings/counts/geometry, frozen five-point inference under `inference_mode`, class overlap handling, rejection of truncated test ROI without grid changes, scoring the final map, GPU selection failure, and truthful test labeling in the gallery. Full checkpoint inference, actual test scores, CT visuals and PPT additions require the DGX run and subsequent artifact transfer.
+
+Follow-up: the first DGX preflight stopped at `test_06` because ColorTable ID3 is named RANC, while training uses RSAC. The user verified 1,537 native voxels at ID2 and zero voxels at ID3; all other test patient tables match. The evaluator now accepts and records only naming differences for zero-voxel classes. Names on any populated class (including FSDP1/9) remain strict. Three added tests verify unchanged source metadata/targets, rejection of populated differences, and retention of the patient with recorded provenance; all ten CPU tests pass. The earlier preflight failure occurred before model inference.

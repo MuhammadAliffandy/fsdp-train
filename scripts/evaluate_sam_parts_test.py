@@ -42,6 +42,21 @@ def first_file(paths):
     return found.resolve()
 
 
+def verify_case_mapping(actual, expected, target, alias):
+    differences = []
+    for label in map(str, range(1, 18)):
+        if actual[label] == expected[label]:
+            continue
+        count = int(np.count_nonzero(target == int(label)))
+        if count:
+            raise ValueError(f'{alias}: annotated class {label} has {count} voxels but ColorTable '
+                             f'name {actual[label]!r} differs from training {expected[label]!r}; '
+                             'annotation review required')
+        differences.append(dict(label=int(label), source_name=actual[label],
+                                training_name=expected[label], target_voxels=count))
+    return differences
+
+
 def load_case(record, alias, paths):
     image = sitk.ReadImage(paths['ct'])
     target_image = sitk.ReadImage(paths['gt'])
@@ -113,14 +128,18 @@ def inspect_inputs(args, records, mapping):
                          args.source_root / 'labelsTr' / f'{key}.nii.gz',
                          args.source_root / 'labelsTr' / f'{key}-label.nii'])
         table = args.source_root / 'ColorTable' / f'{key}_ColorTable.csv'
-        if mapping_at(table) != mapping:
-            raise ValueError(f'{alias}: original ColorTable differs from training class names')
+        actual_mapping = mapping_at(table)
         paths = dict(ct=str(ct), gt=str(gt), color_table=str(table.resolve()))
         image, case = load_case(record, alias, paths)
+        differences = verify_case_mapping(actual_mapping, mapping, case['native_target'], alias)
         entry = dict(case=alias, paths=paths,
+                     unused_class_mapping_differences=differences,
                      sha256={k: views.digest(Path(v)) for k, v in paths.items()},
                      class_voxels={str(k): int((case['native_target'] == k).sum()) for k in views.LABELS})
         inputs.append(entry)
+        if differences:
+            print(f'{alias}: unannotated class naming differences recorded: '
+                  f'{json.dumps(differences)}; original ColorTable retained', flush=True)
         print(f'{alias}: original multiclass GT, native CT geometry and class mapping verified', flush=True)
         del image, case
     return inputs
@@ -259,6 +278,8 @@ def evaluate(args):
     plots.gallery(output, patients, config['mapping'], metrics['volume_dice'], metrics['surface_dice_1mm'], None, split='test')
     physical.save(output / 'mapping.json', config['mapping'])
     report = dict(complete=True, split='test', test_patients=20, metrics=metrics, patients=patients,
+                  unused_class_mapping_differences=[dict(case=e['case'], differences=e['unused_class_mapping_differences'])
+                                                    for e in inputs if e['unused_class_mapping_differences']],
                   checkpoint_sha256=summary['checkpoint_sha256'], test_images_read=True, optimizer_updates=0,
                   frozen_validation_volume_dice=summary['best_metrics']['volume_dice'],
                   protocol='GTROI/class presence +5oracle points per GT-present class; excludesFSDP1/9; assisted test, not automatic localization',
