@@ -2,6 +2,7 @@
 """Evaluate the frozen SAM non-FSDP checkpoint on all 20 original test patients."""
 import argparse
 import csv
+from datetime import datetime, timezone
 import importlib.metadata
 import json
 from pathlib import Path
@@ -21,6 +22,15 @@ import sam_parts_visual_report as plots
 
 def read(path):
     return json.loads(Path(path).read_text())
+
+
+def record_stage(output, stage, **detail):
+    record = dict(complete=False, stage=stage, updated_utc=datetime.now(timezone.utc).isoformat(),
+                  test_images_read=True, optimizer_updates=0, **detail)
+    temporary = output / 'progress.json.tmp'
+    physical.save(temporary, record)
+    temporary.replace(output / 'progress.json')
+    print(json.dumps(record), flush=True)
 
 
 def mapping_at(path):
@@ -145,18 +155,24 @@ def inspect_inputs(args, records, mapping):
     return inputs
 
 
-def compose_prediction(model, case, proof, device, seed, index):
+def compose_prediction(model, case, proof, device, seed, index, progress=None):
     from fsdp_research_model import run_sample
     prediction = np.zeros(tuple(case['native']['size']), np.uint8)
     best = np.zeros(prediction.shape, np.float32)
     for label in views.LABELS:
         if not (case['native_target'] == label).any():
             continue
+        if progress:
+            progress('class_preparation', case=case['case'], label=label)
         sample = views.make_view(case, label, proof['plans'][str(label)], proof['normalization'])
         if sample['metadata']['target_retention'] < 1 - 1e-6:
             raise ValueError(f'{case["case"]}/{label}: train-frozen field truncates test target; no grid retuning')
         with torch.inference_mode():
+            if progress:
+                progress('class_inference', case=case['case'], label=label)
             _, outputs = run_sample(model, sample, device, seed + index * 100 + label)
+        if progress:
+            progress('class_native_restore', case=case['case'], label=label)
         restored = physical.restore_logits(outputs[5]['refined'][0, 0].float().cpu().numpy(), sample)
         full = physical.xyz(physical.resample(physical.image_xyz(restored, sample['native']),
                                              case['native'], sitk.sitkLinear, -30.))
@@ -206,8 +222,9 @@ def evaluate(args):
     if shutil.disk_usage(output.parent).free < 12 * 2**30:
         raise ValueError('Need at least12GiBfree for native exports; no input files are removed')
     output.mkdir()
-    physical.save(output / 'progress.json', dict(complete=False, stage='preflight', test_images_read=True, optimizer_updates=0))
+    record_stage(output, 'preflight')
     inputs = inspect_inputs(args, records, config['mapping'])
+    record_stage(output, 'preflight_complete', verified_patients=len(inputs))
     physical.save(output / 'inputs.json', inputs)
     physical.save(output / 'config.json', dict(checkpoint_sha256=summary['checkpoint_sha256'],
         manifest_sha256=proof['manifest_sha256'], training_audit_sha256=config['audit_sha256'],
@@ -215,6 +232,7 @@ def evaluate(args):
         seed=2026, normalization=proof['normalization'], plans=proof['plans'], optimizer_updates=0,
         code_sha256={n: views.digest(Path(__file__).with_name(n)) for n in ('evaluate_sam_parts_test.py', 'sam_parts_visual_report.py')}))
     device = torch.device(args.device)
+    record_stage(output, 'checking_cuda')
     if device.type != 'cuda' or not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise ValueError('CUDA/BF16 required; CPU preflight passed')
     from train_fsdp_research import allocator_limit
@@ -222,27 +240,37 @@ def evaluate(args):
     from fsdp_research_model import ResearchModel
     allocator_limit(device)
     parameters = source_config['parameters']
+    record_stage(output, 'building_sam')
     model, _ = build(SimpleNamespace(sam_dir=Path(parameters['sam_dir']), checkpoint=Path(parameters['checkpoint'])))
+    record_stage(output, 'wrapping_refiner')
     model = ResearchModel.from_foundation(model, 'history')
+    record_stage(output, 'loading_checkpoint_cpu')
     checkpoint = torch.load(args.run_dir / 'model_best.pth', map_location='cpu', weights_only=False)
     if checkpoint['config'] != config or checkpoint['epoch'] != summary['best_epoch']:
         raise ValueError('Selected checkpoint metadata differs from frozen validation summary')
+    record_stage(output, 'applying_checkpoint')
     model.load_state_dict(checkpoint['model_state_dict'], strict=True)
     del checkpoint
+    record_stage(output, 'moving_model_to_gpu')
     model = model.to(device).eval()
     model.requires_grad_(False)
     model.amp_dtype = torch.bfloat16
     np.random.seed(2026)
     torch.manual_seed(2026)
+    record_stage(output, 'model_ready')
     patients, all_classes = [], []
     for index, (record, entry) in enumerate(zip(records, inputs), 1):
         alias = entry['case']
+        record_stage(output, 'case_input_verification', case=alias)
         for key, path in entry['paths'].items():
             if views.digest(Path(path)) != entry['sha256'][key]:
                 raise ValueError(f'{alias}: input changed after preflight')
+        record_stage(output, 'loading_case', case=alias)
         image, case = load_case(record, alias, entry['paths'])
-        prediction = compose_prediction(model, case, proof, device, 2026, index)
+        prediction = compose_prediction(model, case, proof, device, 2026, index,
+                                        progress=lambda stage, **detail: record_stage(output, stage, **detail))
         truth = np.where(np.isin(case['native_target'], views.LABELS), case['native_target'], 0).astype(np.uint8)
+        record_stage(output, 'scoring_case', case=alias)
         rows = measure(alias, truth, prediction, config['mapping'], case['native']['spacing'])
         patient = dict(case=alias, classes=rows, overview=f'figures/{alias}_overview.png')
         for key in ('volume_dice', 'surface_dice_0_5mm', 'surface_dice_1mm'):
@@ -250,6 +278,7 @@ def evaluate(args):
         if shutil.disk_usage(output).free < 2 * 2**30:
             raise ValueError('Stopping before free disk falls below2GiB; partial results retained')
         folder = output / 'volumes' / alias
+        record_stage(output, 'exporting_case', case=alias)
         folder.mkdir(parents=True)
         for name, img in (('ct', image), ('gt_all17', physical.image_xyz(case['native_target'], case['native'])),
                           ('gt_non_fsdp', physical.image_xyz(truth, case['native'])),
@@ -257,6 +286,7 @@ def evaluate(args):
             path = folder / f'{name}.nii.gz'
             sitk.WriteImage(img, str(path), True)
         plot_args = (case['raw_native'], truth, prediction, case['native'], [0, 0, 0])
+        record_stage(output, 'rendering_case', case=alias)
         plots.figure(output / patient['overview'], *plot_args, f'{alias} / non-FSDP structures', patient, config['mapping'], split='test')
         for row in rows:
             row['figure'] = f'figures/{alias}_C{row["label"]:02d}_{plots.class_name(row["name"])}.png'

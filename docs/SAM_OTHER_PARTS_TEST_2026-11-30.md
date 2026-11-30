@@ -45,3 +45,19 @@ The launcher prints a unique directory under `outputs/private/sam_parts_test_*`;
 Local verification: seven CPU tests cover source mappings/counts/geometry, frozen five-point inference under `inference_mode`, class overlap handling, rejection of truncated test ROI without grid changes, scoring the final map, GPU selection failure, and truthful test labeling in the gallery. Full checkpoint inference, actual test scores, CT visuals and PPT additions require the DGX run and subsequent artifact transfer.
 
 Follow-up: the first DGX preflight stopped at `test_06` because ColorTable ID3 is named RANC, while training uses RSAC. The user verified 1,537 native voxels at ID2 and zero voxels at ID3; all other test patient tables match. The evaluator now accepts and records only naming differences for zero-voxel classes. Names on any populated class (including FSDP1/9) remain strict. Three added tests verify unchanged source metadata/targets, rejection of populated differences, and retention of the patient with recorded provenance; all ten CPU tests pass. The earlier preflight failure occurred before model inference.
+
+## Diagnosing a stopped evaluation
+
+The next DGX attempt verified all20test inputs, but the evaluator PID was absent from `ps`, the log had no traceback and progress still reported preflight. This establishes process exit, not its cause. An external signal, CPU/cgroup memory termination or another native failure cannot be distinguished from that old log alone.
+
+The launcher now starts a supervisor that runs exactly one evaluator child, records its PID/command and exit code/signal in the log directory, and forwards SIGTERM/SIGINT rather than restarting a terminated job. `logs/sam_parts_test/latest.pid` identifies the supervisor; `latest.child.json` identifies the actual evaluator. `latest.process_exit.json` is written when the supervisor observes completion. The record includes cgroup-v2 memory counters where readable without sudo; counters can cover other processes too, so a change alone does not prove this child's cause of death. If the supervisor is also killed uncatchably, an exit record cannot be guaranteed.
+
+Evaluator progress is saved atomically before CUDA checks, SAM construction, CPU checkpoint loading/application, GPU transfer, each patient's input loading, each class's preparation/inference/native restoration, scoring and exports. A stage names the operation about to run. Existing trained core implementations, model weights and evaluation recipe are unchanged. Fifteen local tests pass:11evaluation/report/launcher tests plus4supervisor tests for success, nonzero exit, SIGTERM and launch failure. Actual DGX cause and test metrics remain pending.
+
+```bash
+cat logs/sam_parts_test/latest.child.json
+cat logs/sam_parts_test/latest.process_exit.json
+cat "$(cat logs/sam_parts_test/latest_output.txt)/progress.json"
+```
+
+The exit-record path is expected to be absent while a supervised evaluation is still running.

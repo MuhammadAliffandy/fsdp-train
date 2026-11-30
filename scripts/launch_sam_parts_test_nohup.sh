@@ -24,13 +24,16 @@ export FSDP_RESEARCH_GPU_MEMORY_GIB=24 OMP_NUM_THREADS=4 ITK_GLOBAL_DEFAULT_NUMB
 export MPLCONFIGDIR="$LOG/.mpl-cache"
 mkdir -p "$MPLCONFIGDIR"
 OUTPUT="$PROJECT_DIR/outputs/private/$NAME"
-nohup python -u scripts/evaluate_sam_parts_test.py --source-root "$SOURCE" \
+nohup python -u scripts/watch_sam_parts_test_process.py --record-prefix "$LOG/$NAME" -- \
+  python -u scripts/evaluate_sam_parts_test.py --source-root "$SOURCE" \
   --output "$OUTPUT" --device cuda:0 > "$LOG/$NAME.log" 2>&1 < /dev/null &
 PID=$!
 printf '%s\n' "$PID" > "$LOG/$NAME.pid"
 printf '%s\n' "$OUTPUT" > "$LOG/latest_output.txt"
 ln -sfn "$NAME.pid" "$LOG/latest.pid"
 ln -sfn "$NAME.log" "$LOG/latest.log"
+ln -sfn "$NAME.child.json" "$LOG/latest.child.json"
+ln -sfn "$NAME.process_exit.json" "$LOG/latest.process_exit.json"
 sleep 2
 if ! kill -0 "$PID" 2>/dev/null; then
   wait "$PID" || { tail -n 60 "$LOG/$NAME.log"; exit 1; }

@@ -132,6 +132,19 @@ class TestInference(unittest.TestCase):
 
 
 class TestLauncherAndReport(unittest.TestCase):
+    def test_stage_records_survive_before_patient_finishes(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            evaluator.record_stage(root, 'loading_checkpoint_cpu')
+            evaluator.record_stage(root, 'class_inference', case='test_01', label=2)
+            record = json.loads((root / 'progress.json').read_text())
+            self.assertFalse(record['complete'])
+            self.assertEqual(record['stage'], 'class_inference')
+            self.assertEqual(record['optimizer_updates'], 0)
+            self.assertEqual(record['case'], 'test_01')
+            self.assertFalse((root / 'progress.json.tmp').exists())
+
     def test_gpu_selection_failure_never_starts_evaluation(self):
         import shutil
         import subprocess
