@@ -9,6 +9,8 @@ data/manifests/*.tsv
 # Model artifacts and experiment outputs
 checkpoints/
 outputs/
+/test_ct_gt_images/
+/test_ct_gt_images.tar.gz
 runs/
 logs/
 *.pid
