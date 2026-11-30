@@ -15,6 +15,19 @@ The launcher excludes physical GPU0 by default and requires an idle GPU with 48G
 
 ## CPU test cache before GPU launch
 
+### Partial test ROI coverage, 1 December follow-up
+
+DGX preparation stopped at test_03/class12 because some native GT lies outside the training-frozen input field. An explicit `SAM_TEST_ALLOW_PARTIAL_FOV=1` option now keeps that input field and scores the entire native GT. It verifies that native scoring patches retain every GT voxel, records target retention/outside-field counts in `roi_coverage.csv` and the summary, and counts missed GT as false negatives. No patient is discarded and input grids are not enlarged or retuned. This changes the earlier stop-on-partial-coverage policy; reports retain the selected policy. Strict full-retention checking remains the default.
+
+```bash
+GPU_ID=3 FSDP_SOURCE_ROOT="$HOME/raid/normal case_86" \
+SAM_TEST_USE_CACHE=1 SAM_TEST_ALLOW_PARTIAL_FOV=1 SAM_TEST_CPU_THREADS=2 \
+SAM_TEST_STAGED_LOAD=1 SAM_TEST_GPU_MEMORY_GIB=8 SAM_TEST_RELEASE_CACHE=1 \
+bash scripts/launch_sam_parts_test_nohup.sh
+```
+
+Schema2binds the policy to the cache contract. New default directories are `sam_parts_test_cache_v2` for strict mode and `sam_parts_test_cache_v2_full_target` for partial input coverage with full-native scoring. Previous schema1cache files remain retained; the new directory is rebuilt from source data rather than silently reinterpreting those files. A customized `SAM_TEST_CACHE_DIR` must also point to a new directory. Preparation can resume within the same policy/code contract. Actual retention, full CUDA evaluation and final test scores still require DGX execution. This preprocessing exception is separate from earlier root-issued SIGTERM events.
+
 Set `SAM_TEST_USE_CACHE=1` to separate test preprocessing from GPU inference. The launcher first runs `prepare_sam_parts_test_cache.py` with an empty `CUDA_VISIBLE_DEVICES`, before GPU selection or evaluator startup. It uses the original test preflight and frozen training plans/normalization, saves each full native CT/17-class GT/geometry once and each GT-present non-FSDP class view as a CPU `.pt` file, like the training view cache. No model is built, no CUDA API is called by preparation and no optimizer is created. This remains GT-assisted evaluation; caching GT does not make inference automatic.
 
 ```bash

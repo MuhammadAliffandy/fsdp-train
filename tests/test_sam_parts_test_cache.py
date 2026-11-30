@@ -164,6 +164,7 @@ class TestCache(unittest.TestCase):
                 self.assertEqual(restored[key], value)
 
     def test_preparation_failure_stops_launcher_before_gpu_selection(self):
+        self.args.allow_partial_fov = False
         project = self.root / 'launcher'
         (project / 'scripts').mkdir(parents=True)
         binary = project / 'bin'
@@ -184,6 +185,21 @@ class TestCache(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertFalse(marker.exists())
         self.assertFalse((project / 'logs/sam_parts_test/latest.pid').exists())
+
+    def test_full_target_policy_is_bound_to_prepared_cache(self):
+        self.args.allow_partial_fov = True
+        def complete_view(case, label, plan, norm):
+            sample = small_view(case, label, plan, norm)
+            sample['metadata']['full_target_voxels'] = int(sample['native_target'].sum())
+            return sample
+        with patch.object(evaluator, 'frozen_inputs', return_value=(
+                self.config, self.summary, self.proof, {}, self.records)), \
+             patch.object(cache.views, 'make_view', side_effect=complete_view):
+            result = cache.prepare(self.args)
+        self.assertTrue(result['contract']['allow_partial_fov'])
+        self.assertEqual(result['patients'][0]['views'][0]['coverage']['full_target_voxels'], 1)
+        with self.assertRaisesRegex(ValueError, 'contract/cohort'):
+            cache.validate_cache(self.args.output, cache.contract(self.config, self.summary, self.proof), self.records)
 
 
 if __name__ == '__main__':

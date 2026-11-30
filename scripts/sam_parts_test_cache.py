@@ -21,8 +21,8 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
-def contract(config, summary, proof):
-    return dict(schema=1, checkpoint_sha256=summary['checkpoint_sha256'],
+def contract(config, summary, proof, allow_partial_fov=False):
+    return dict(schema=2, allow_partial_fov=allow_partial_fov, checkpoint_sha256=summary['checkpoint_sha256'],
                 manifest_sha256=proof['manifest_sha256'], audit_sha256=config['audit_sha256'],
                 labels=list(views.LABELS), mapping=config['mapping'], plans=proof['plans'],
                 normalization=proof['normalization'],
@@ -108,7 +108,7 @@ def load_sample(root, patient, label):
 
 
 def prepare(args):
-    from evaluate_sam_parts_test import frozen_inputs, inspect_inputs, load_case
+    from evaluate_sam_parts_test import frozen_inputs, inspect_inputs, load_case, check_view_coverage
     torch.set_num_threads(args.cpu_threads)
     physical.sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(args.cpu_threads)
     config, summary, proof, _, records = frozen_inputs(args)
@@ -117,7 +117,7 @@ def prepare(args):
                       Path(proof['prepared_path']).resolve().parent.parent):
         if root == protected or root.is_relative_to(protected):
             raise ValueError('Cache must be separate from datasets and trained source runs')
-    identity = contract(config, summary, proof)
+    identity = contract(config, summary, proof, getattr(args, 'allow_partial_fov', False))
     root.mkdir(parents=True, exist_ok=True)
     with (root / 'prepare.lock').open('a') as lock:
         try:
@@ -162,11 +162,12 @@ def prepare(args):
                     atomic_json(root / 'progress.json', dict(complete=False, stage='preparing_class',
                         case=alias, label=label, patients_completed=len(patients), gpu_used=False, optimizer_updates=0))
                     sample = views.make_view(case, label, proof['plans'][str(label)], proof['normalization'])
-                    if sample['metadata']['target_retention'] < 1 - 1e-6:
-                        raise ValueError(f'{alias}/{label}: frozen field truncates test target; no grid retuning')
+                    coverage = check_view_coverage(sample, getattr(args, 'allow_partial_fov', False))
+                    if coverage and coverage['target_voxels_outside_detail_field']:
+                        print('Partial frozen ROI; full native GT retained for scoring: ' + json.dumps(coverage), flush=True)
                     sample.pop('raw_native', None)
                     entry = save_tensor(root, f'samples/{alias}_C{label:02d}.pt', sample)
-                    staged.append(dict(label=label, **entry))
+                    staged.append(dict(label=label, coverage=coverage, **entry))
                     print(f'CPU cache: {alias}/class{label} saved', flush=True)
                     del sample
                 patient = dict(case=alias, native=native, views=staged)

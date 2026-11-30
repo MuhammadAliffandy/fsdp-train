@@ -182,8 +182,22 @@ def move_model(model, device, staged=False, pause_seconds=0., progress=None):
     return model
 
 
+def check_view_coverage(sample, allow_partial=False):
+    retention = float(sample['metadata']['target_retention'])
+    if not np.isfinite(retention) or not 0 < retention <= 1:
+        raise ValueError('Invalid or empty target coverage in frozen field')
+    if retention < 1 - 1e-6 and not allow_partial:
+        raise ValueError('Frozen field truncates test target; no grid retuning')
+    if allow_partial:
+        full = int(sample['metadata']['full_target_voxels'])
+        if full <= 0 or int(np.asarray(sample['native_target']).sum()) != full:
+            raise ValueError('Native scoring patch lost original target voxels')
+        return dict(case=sample['case'], label=int(sample['class_id']), target_retention=retention,
+                    full_target_voxels=full, target_voxels_outside_detail_field=int(round(full * (1 - retention))))
+
+
 def compose_prediction(model, case, proof, device, seed, index, progress=None, class_pause_seconds=0.,
-                       release_cache=False, sample_loader=None):
+                       release_cache=False, sample_loader=None, allow_partial_fov=False, coverage_rows=None):
     from fsdp_research_model import run_sample
     prediction = np.zeros(tuple(case['native']['size']), np.uint8)
     best = np.zeros(prediction.shape, np.float32)
@@ -194,8 +208,14 @@ def compose_prediction(model, case, proof, device, seed, index, progress=None, c
             progress('class_preparation', case=case['case'], label=label)
         sample = (views.make_view(case, label, proof['plans'][str(label)], proof['normalization'])
                   if sample_loader is None else sample_loader(label))
-        if sample['metadata']['target_retention'] < 1 - 1e-6:
-            raise ValueError(f'{case["case"]}/{label}: train-frozen field truncates test target; no grid retuning')
+        coverage = check_view_coverage(sample, allow_partial_fov)
+        if coverage is not None:
+            if coverage['full_target_voxels'] != int((case['native_target'] == label).sum()):
+                raise ValueError('Class view target count differs from full native GT')
+            if coverage_rows is not None:
+                coverage_rows.append(coverage)
+            if progress and coverage['target_voxels_outside_detail_field']:
+                progress('partial_target_coverage', **coverage)
         with torch.inference_mode():
             if progress:
                 progress('class_inference', case=case['case'], label=label)
@@ -260,13 +280,14 @@ def evaluate(args):
                      transfer_pause_seconds=args.transfer_pause_seconds,
                      class_pause_seconds=args.class_pause_seconds,
                      release_cache=args.release_cache,
+                     allow_partial_fov=args.allow_partial_fov,
                      pytorch_allocator_budget_gib=os.environ.get('FSDP_RESEARCH_GPU_MEMORY_GIB'),
                      device=args.device, precision='CUDA BF16 autocast; FP32 stored weights')
     config, summary, proof, source_config, records = frozen_inputs(args)
     cache = None
     if args.cache_dir is not None:
         from sam_parts_test_cache import contract, validate_cache, load_native, load_sample
-        cache = validate_cache(args.cache_dir, contract(config, summary, proof), records, verify=False)
+        cache = validate_cache(args.cache_dir, contract(config, summary, proof, args.allow_partial_fov), records, verify=False)
         execution.update(cache_dir=str(args.cache_dir.resolve()),
                          cache_manifest_sha256=views.digest(args.cache_dir / 'prepared.json'))
     output = args.output.resolve()
@@ -323,7 +344,7 @@ def evaluate(args):
     np.random.seed(2026)
     torch.manual_seed(2026)
     record_stage(output, 'model_ready')
-    patients, all_classes = [], []
+    patients, all_classes, coverage_rows = [], [], []
     for index, (record, entry) in enumerate(zip(records, inputs), 1):
         alias = entry['case']
         record_stage(output, 'case_input_verification', case=alias)
@@ -341,7 +362,8 @@ def evaluate(args):
         prediction = compose_prediction(model, case, proof, device, 2026, index,
                                         progress=lambda stage, **detail: record_stage(output, stage, **detail),
                                         class_pause_seconds=args.class_pause_seconds,
-                                        release_cache=args.release_cache, sample_loader=sample_loader)
+                                        release_cache=args.release_cache, sample_loader=sample_loader,
+                                        allow_partial_fov=args.allow_partial_fov, coverage_rows=coverage_rows)
         truth = np.where(np.isin(case['native_target'], views.LABELS), case['native_target'], 0).astype(np.uint8)
         record_stage(output, 'scoring_case', case=alias)
         rows = measure(alias, truth, prediction, config['mapping'], case['native']['spacing'])
@@ -378,9 +400,12 @@ def evaluate(args):
     table = [{k: v for k, v in p.items() if k != 'classes'} for p in patients]
     csv_write(output / 'patients.csv', table)
     csv_write(output / 'case_classes.csv', all_classes)
+    if coverage_rows:
+        csv_write(output / 'roi_coverage.csv', coverage_rows)
     plots.gallery(output, patients, config['mapping'], metrics['volume_dice'], metrics['surface_dice_1mm'], None, split='test')
     physical.save(output / 'mapping.json', config['mapping'])
     report = dict(complete=True, split='test', test_patients=20, metrics=metrics, patients=patients,
+                  roi_coverage=coverage_rows,
                   execution=execution,
                   unused_class_mapping_differences=[dict(case=e['case'], differences=e['unused_class_mapping_differences'])
                                                     for e in inputs if e['unused_class_mapping_differences']],
@@ -408,6 +433,8 @@ def frozen_parser(description):
     parser.add_argument('--audit', type=Path, default=project / 'logs/sam_other_parts/sam_other_parts_20261127T084702Z_384068.audit.json')
     parser.add_argument('--manifest', type=Path, default=project / 'data/processed/private/fsdp/manifest.json')
     parser.add_argument('--source-root', type=Path, required=True)
+    parser.add_argument('--allow-partial-fov', action='store_true',
+                        help='Keep the frozen input field and score all native GT, including missed outside-field voxels')
     return parser
 
 

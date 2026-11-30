@@ -24,6 +24,13 @@ if [[ ! "$THREADS" =~ ^[0-9]+$ ]] || (( THREADS < 1 || THREADS > 64 )); then
   echo 'SAM_TEST_CPU_THREADS must be an integer from 1 to 64.' >&2; exit 2
 fi
 EVALUATION_ARGS=(--cpu-threads "$THREADS")
+CACHE_POLICY_ARGS=(--resume)
+CACHE_NAME=sam_parts_test_cache_v2
+if [[ "${SAM_TEST_ALLOW_PARTIAL_FOV:-0}" == 1 ]]; then
+  CACHE_POLICY_ARGS+=(--allow-partial-fov)
+  EVALUATION_ARGS+=(--allow-partial-fov)
+  CACHE_NAME=sam_parts_test_cache_v2_full_target
+fi
 if [[ "${SAM_TEST_STAGED_LOAD:-0}" == 1 ]]; then
   EVALUATION_ARGS+=(--staged-load --transfer-pause-seconds "${SAM_TEST_TRANSFER_PAUSE_SECONDS:-0.1}"
     --class-pause-seconds "${SAM_TEST_CLASS_PAUSE_SECONDS:-1}")
@@ -34,11 +41,11 @@ export ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS="$THREADS" PYTHONFAULTHANDLER=1
 export MPLCONFIGDIR="$LOG/.mpl-cache"
 mkdir -p "$MPLCONFIGDIR"
 if [[ "${SAM_TEST_USE_CACHE:-0}" == 1 ]]; then
-  CACHE="${SAM_TEST_CACHE_DIR:-$PROJECT_DIR/outputs/private/sam_parts_test_cache_v1}"
+  CACHE="${SAM_TEST_CACHE_DIR:-$PROJECT_DIR/outputs/private/$CACHE_NAME}"
   ln -sfn "$NAME.cache.log" "$LOG/latest.cache.log"
   echo "Preparing/verifying CPU test cache before selecting a GPU: $CACHE"
   CUDA_VISIBLE_DEVICES="" python -u scripts/prepare_sam_parts_test_cache.py \
-    --source-root "$SOURCE" --output "$CACHE" --cpu-threads "$THREADS" --resume \
+    --source-root "$SOURCE" --output "$CACHE" --cpu-threads "$THREADS" "${CACHE_POLICY_ARGS[@]}" \
     2>&1 | tee "$LOG/$NAME.cache.log"
   EVALUATION_ARGS+=(--cache-dir "$CACHE")
 fi

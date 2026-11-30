@@ -160,6 +160,37 @@ class TestInference(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no grid retuning'):
                 evaluator.compose_prediction(None, case, proof, torch.device('cpu'), 2026, 1)
 
+    def test_partial_frozen_field_scores_full_gt_and_records_false_negatives(self):
+        raw = np.linspace(-1000, 1000, 32**3).reshape((32,) * 3).astype(np.float32)
+        truth = np.zeros(raw.shape, np.uint8)
+        truth[4:28, 4:28, 4:28] = 2
+        native = dict(size=[32] * 3, spacing=[.5] * 3, origin=[0.] * 3,
+                      direction=np.eye(3).ravel().tolist())
+        case = dict(case='test_03', native=native, raw_native=raw, native_target=truth)
+        plan = dict(shape=[64] * 3, spacing=[.1] * 3)
+        proof = dict(plans={'2': plan}, normalization=dict(clip_lower=-2000., clip_upper=2000., mean=0., std=500.))
+        coverage = []
+        def run_sample(model, sample, device, seed):
+            self.assertEqual(sample['grid']['size'], [64] * 3)
+            np.testing.assert_allclose(sample['grid']['spacing'], [.1] * 3)
+            return None, {5: dict(refined=sample['target'].float() * 20 - 10)}
+        with patch.object(fsdp_research_model, 'run_sample', side_effect=run_sample):
+            prediction = evaluator.compose_prediction(None, case, proof, torch.device('cpu'), 2026, 3,
+                                                     allow_partial_fov=True, coverage_rows=coverage)
+        rows = evaluator.measure('test_03', truth, prediction, {'2': 'PART2'}, native['spacing'], lambda *a: {})
+        self.assertEqual(rows[0]['target_voxels'], 24**3)
+        self.assertGreater(rows[0]['fn'], 0)
+        self.assertLess(rows[0]['volume_dice'], 1.)
+        self.assertGreater(coverage[0]['target_voxels_outside_detail_field'], 0)
+        self.assertEqual(coverage[0]['full_target_voxels'], 24**3)
+        self.assertEqual(plan, dict(shape=[64] * 3, spacing=[.1] * 3))
+
+    def test_partial_policy_still_rejects_missing_native_gt(self):
+        sample = dict(case='test_03', class_id=12, native_target=np.array([True]),
+                      metadata=dict(target_retention=.5, full_target_voxels=2))
+        with self.assertRaisesRegex(ValueError, 'Native scoring patch lost'):
+            evaluator.check_view_coverage(sample, True)
+
     def test_metric_uses_final_map_and_excludes_fsdp(self):
         case, _ = self.fixture()
         prediction = case['native_target'].copy()
@@ -208,6 +239,7 @@ class TestLauncherAndReport(unittest.TestCase):
                    'SAM_TEST_GPU_MEMORY_GIB': '8', 'SAM_TEST_CPU_THREADS': '2',
                    'SAM_TEST_RELEASE_CACHE': '1', 'CAPTURE_GPU_ARGS': str(root / 'gpu_args'),
                    'CAPTURE_EVAL_ARGS': str(root / 'eval_args'), 'SAM_TEST_USE_CACHE': '1',
+                   'SAM_TEST_ALLOW_PARTIAL_FOV': '1',
                    'CAPTURE_ORDER': str(root / 'order'), 'CAPTURE_CACHE_CUDA': str(root / 'cache_cuda')}
             result = subprocess.run(['bash', str(root / 'scripts' / launcher.name)], env=env,
                                     capture_output=True, text=True, timeout=15)
@@ -218,6 +250,7 @@ class TestLauncherAndReport(unittest.TestCase):
             self.assertEqual(evaluation[:2], ['8', '2'])
             self.assertIn('--release-cache', evaluation)
             self.assertIn('--cache-dir', evaluation)
+            self.assertIn('--allow-partial-fov', evaluation)
             self.assertEqual((root / 'order').read_text().splitlines(), ['cache', 'gpu', 'evaluation'])
             self.assertEqual((root / 'cache_cuda').read_text().strip(), '')
 
