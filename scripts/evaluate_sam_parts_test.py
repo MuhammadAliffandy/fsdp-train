@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import shutil
 import tarfile
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -155,7 +156,32 @@ def inspect_inputs(args, records, mapping):
     return inputs
 
 
-def compose_prediction(model, case, proof, device, seed, index, progress=None):
+def move_model(model, device, staged=False, pause_seconds=0., progress=None):
+    if not staged:
+        return model.to(device)
+    # Children move first so a parent's .to() only transfers its own remaining tensors.
+    pending = [(name, module) for name, module in reversed(list(model.named_modules()))
+               if any(t.device != device for t in
+                      (*module.parameters(recurse=False), *module.buffers(recurse=False)))]
+    for index, (name, module) in enumerate(pending, 1):
+        if progress:
+            progress('model_module_transfer', module=name or '<root>',
+                     modules_completed=index - 1, modules_total=len(pending))
+        module.to(device)
+        if device.type == 'cuda':
+            torch.cuda.synchronize(device)
+        if progress:
+            detail = dict(module=name or '<root>', modules_completed=index, modules_total=len(pending))
+            if device.type == 'cuda':
+                detail.update(gpu_allocated_mib=torch.cuda.memory_allocated(device) / 2**20,
+                              gpu_reserved_mib=torch.cuda.memory_reserved(device) / 2**20)
+            progress('model_module_ready', **detail)
+        if index < len(pending) and pause_seconds:
+            time.sleep(pause_seconds)
+    return model
+
+
+def compose_prediction(model, case, proof, device, seed, index, progress=None, class_pause_seconds=0.):
     from fsdp_research_model import run_sample
     prediction = np.zeros(tuple(case['native']['size']), np.uint8)
     best = np.zeros(prediction.shape, np.float32)
@@ -180,6 +206,12 @@ def compose_prediction(model, case, proof, device, seed, index, progress=None):
         prediction[take] = label
         best[take] = full[take]
         del sample, outputs, restored, full, take
+        if class_pause_seconds:
+            if device.type == 'cuda':
+                torch.cuda.synchronize(device)
+            if progress:
+                progress('class_pause', case=case['case'], label=label, seconds=class_pause_seconds)
+            time.sleep(class_pause_seconds)
     return prediction
 
 
@@ -211,6 +243,12 @@ def csv_write(path, rows):
 
 
 def evaluate(args):
+    torch.set_num_threads(args.cpu_threads)
+    sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(args.cpu_threads)
+    execution = dict(cpu_threads=args.cpu_threads, staged_load=args.staged_load,
+                     transfer_pause_seconds=args.transfer_pause_seconds,
+                     class_pause_seconds=args.class_pause_seconds,
+                     device=args.device, precision='CUDA BF16 autocast; FP32 stored weights')
     config, summary, proof, source_config, records = frozen_inputs(args)
     output = args.output.resolve()
     for protected in (args.run_dir.resolve(), args.source_root.resolve(), Path(proof['prepared_path']).resolve().parent.parent):
@@ -222,7 +260,7 @@ def evaluate(args):
     if shutil.disk_usage(output.parent).free < 12 * 2**30:
         raise ValueError('Need at least12GiBfree for native exports; no input files are removed')
     output.mkdir()
-    record_stage(output, 'preflight')
+    record_stage(output, 'preflight', execution=execution)
     inputs = inspect_inputs(args, records, config['mapping'])
     record_stage(output, 'preflight_complete', verified_patients=len(inputs))
     physical.save(output / 'inputs.json', inputs)
@@ -230,6 +268,7 @@ def evaluate(args):
         manifest_sha256=proof['manifest_sha256'], training_audit_sha256=config['audit_sha256'],
         protocol='20frozen test patients; GT class ROI/presence +5oracle corrective points;15non-FSDP classes; threshold0.5; no tuning',
         seed=2026, normalization=proof['normalization'], plans=proof['plans'], optimizer_updates=0,
+        execution=execution,
         code_sha256={n: views.digest(Path(__file__).with_name(n)) for n in (
             'evaluate_sam_parts_test.py', 'sam_parts_visual_report.py', 'run_sam_parts_test_observed.py',
             'fsdp_signal_provenance.py')}))
@@ -254,8 +293,9 @@ def evaluate(args):
     model.load_state_dict(checkpoint['model_state_dict'], strict=True)
     del checkpoint
     record_stage(output, 'moving_model_to_gpu')
-    model = model.to(device).eval()
     model.requires_grad_(False)
+    model = move_model(model, device, args.staged_load, args.transfer_pause_seconds,
+                       progress=lambda stage, **detail: record_stage(output, stage, **detail)).eval()
     model.amp_dtype = torch.bfloat16
     np.random.seed(2026)
     torch.manual_seed(2026)
@@ -270,7 +310,8 @@ def evaluate(args):
         record_stage(output, 'loading_case', case=alias)
         image, case = load_case(record, alias, entry['paths'])
         prediction = compose_prediction(model, case, proof, device, 2026, index,
-                                        progress=lambda stage, **detail: record_stage(output, stage, **detail))
+                                        progress=lambda stage, **detail: record_stage(output, stage, **detail),
+                                        class_pause_seconds=args.class_pause_seconds)
         truth = np.where(np.isin(case['native_target'], views.LABELS), case['native_target'], 0).astype(np.uint8)
         record_stage(output, 'scoring_case', case=alias)
         rows = measure(alias, truth, prediction, config['mapping'], case['native']['spacing'])
@@ -310,6 +351,7 @@ def evaluate(args):
     plots.gallery(output, patients, config['mapping'], metrics['volume_dice'], metrics['surface_dice_1mm'], None, split='test')
     physical.save(output / 'mapping.json', config['mapping'])
     report = dict(complete=True, split='test', test_patients=20, metrics=metrics, patients=patients,
+                  execution=execution,
                   unused_class_mapping_differences=[dict(case=e['case'], differences=e['unused_class_mapping_differences'])
                                                     for e in inputs if e['unused_class_mapping_differences']],
                   checkpoint_sha256=summary['checkpoint_sha256'], test_images_read=True, optimizer_updates=0,
@@ -338,7 +380,14 @@ def main():
     parser.add_argument('--source-root', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--device', default='cuda:0')
+    parser.add_argument('--staged-load', action='store_true')
+    parser.add_argument('--cpu-threads', type=int, choices=range(1, 65), default=4)
+    parser.add_argument('--transfer-pause-seconds', type=float, default=0.)
+    parser.add_argument('--class-pause-seconds', type=float, default=0.)
     args = parser.parse_args()
+    for name in ('transfer_pause_seconds', 'class_pause_seconds'):
+        if not np.isfinite(getattr(args, name)) or not 0 <= getattr(args, name) <= 10:
+            parser.error(f'--{name.replace("_", "-")} must be between 0 and 10 seconds')
     args.source_root = args.source_root.expanduser().resolve()
     existed = args.output.exists()
     try:

@@ -13,6 +13,22 @@ tail -n 60 -f logs/sam_parts_test/latest.log
 
 The launcher excludes physical GPU0 by default and requires an idle GPU with 48GiB free. To use another eligible physical device, set `GPU_ID` to its index. Sharing is enabled only with `ALLOW_GPU_SHARING=1`; the free-memory check still applies. No other process is stopped. GPU selection is a launch-time check, not a reservation. The visible process GPU is capped at24GiB. Existing training jobs and trained source checkpoints are not modified.
 
+## Optional staged model transfer
+
+The user proposed a sudden-load hypothesis after repeated external SIGTERM events. The immediate sender was a root-owned bash process; no server rule or load threshold has been identified. The following option tests gentler execution pacing without disabling signal handling or restarting terminated evaluations:
+
+```bash
+GPU_ID=1 FSDP_SOURCE_ROOT="$HOME/raid/normal case_86" \
+SAM_TEST_STAGED_LOAD=1 SAM_TEST_CPU_THREADS=2 \
+bash scripts/launch_sam_parts_test_nohup.sh
+```
+
+The original checkpoint is still strictly loaded on CPU. Registered model tensors then move to GPU in child-before-parent module order, synchronizing each transfer and pausing0.1seconds between modules. The launcher caps OpenMP/MKL/OpenBLAS, PyTorch intra-op and SimpleITK worker threads at the requested count. Classes remain sequential, with a1second pause after each completed class. Optional overrides are `SAM_TEST_TRANSFER_PAUSE_SECONDS` and `SAM_TEST_CLASS_PAUSE_SECONDS`, each0to10seconds. Transfer stages record module progress and CUDA allocated/reserved memory. Execution settings are saved in config and final summary.
+
+This changes transfer pacing and CPU concurrency, not trained weights, per-class grids, normalization, five-point prompting, threshold or scoring. Original CUDA/BF16 inference and the24GiBPyTorch allocator cap remain. Total resident model size and the activation peak within a single forward pass are not reduced; this is not a hard GPU-utilization limit. Full CPU checkpoint loading is not streamed. The original non-staged mode remains the default. SIGTERM is still recorded and honored, and the launcher performs no retry. If termination recurs, preserve the logs for the server administrator rather than repeatedly relaunching.
+
+Local checks cover module transfer order and synchronization with mocked CUDA, exact CPU model state/output preservation and unchanged five-point composition under pauses. Actual CUDA model parity, DGX execution and the sudden-load hypothesis remain unverified.
+
 ## Inputs and preflight
 
 - Frozen original 20-patient test membership is verified against the manifest and disjoint train/validation membership.

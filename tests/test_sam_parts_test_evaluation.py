@@ -84,6 +84,39 @@ class TestInputs(unittest.TestCase):
 
 
 class TestInference(unittest.TestCase):
+    def test_staged_transfer_moves_children_before_parent_and_waits_for_gpu(self):
+        model = torch.nn.Sequential(torch.nn.Linear(2, 3), torch.nn.Sequential(torch.nn.Linear(3, 1)))
+        model.register_buffer('root_buffer', torch.tensor([1.]))
+        original = {name: value.clone() for name, value in model.state_dict().items()}
+        moved, stages = [], []
+        with patch.object(torch.nn.Module, 'to', autospec=True,
+                          side_effect=lambda module, device: moved.append(module) or module), \
+             patch.object(torch.cuda, 'synchronize') as synchronize, \
+             patch.object(torch.cuda, 'memory_allocated', return_value=32 * 2**20), \
+             patch.object(torch.cuda, 'memory_reserved', return_value=64 * 2**20), \
+             patch.object(evaluator.time, 'sleep') as sleep:
+            result = evaluator.move_model(model, torch.device('cuda:0'), True, .1,
+                                          lambda stage, **details: stages.append((stage, details)))
+        self.assertIs(result, model)
+        self.assertEqual(moved, [model[1][0], model[0], model])
+        self.assertEqual(synchronize.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(stages[-1][1]['modules_completed'], 3)
+        self.assertEqual(stages[-1][1]['gpu_allocated_mib'], 32.)
+        for name, value in model.state_dict().items():
+            torch.testing.assert_close(value, original[name], rtol=0, atol=0)
+
+    def test_staged_cpu_noop_preserves_shared_parameters_and_output(self):
+        layer = torch.nn.Linear(2, 2)
+        model = torch.nn.Sequential(layer, layer).eval()
+        example = torch.tensor([[1., 2.]])
+        expected = model(example)
+        with patch.object(evaluator.time, 'sleep') as sleep:
+            result = evaluator.move_model(model, torch.device('cpu'), True, .1)
+        self.assertIs(result[0].weight, result[1].weight)
+        torch.testing.assert_close(result(example), expected, rtol=0, atol=0)
+        sleep.assert_not_called()
+
     def fixture(self):
         native = dict(size=[4]*3, spacing=[.5]*3, origin=[0.]*3, direction=np.eye(3).ravel().tolist())
         gt = np.zeros((4,4,4), np.uint8)
@@ -106,8 +139,11 @@ class TestInference(unittest.TestCase):
             return None, {5: dict(refined=logits)}
         with patch.object(evaluator.views, 'make_view', side_effect=make_view), \
              patch.object(fsdp_research_model, 'run_sample', side_effect=run_sample), \
-             patch.object(evaluator.physical, 'restore_logits', side_effect=lambda a,s:a):
-            result = evaluator.compose_prediction(None, case, proof, torch.device('cpu'), 2026, 1)
+             patch.object(evaluator.physical, 'restore_logits', side_effect=lambda a,s:a), \
+             patch.object(evaluator.time, 'sleep') as sleep:
+            result = evaluator.compose_prediction(None, case, proof, torch.device('cpu'), 2026, 1,
+                                                   class_pause_seconds=.5)
+        self.assertEqual(sleep.call_count, 2)
         self.assertEqual(calls, [(2,2128), (3,2129)])
         self.assertEqual(result[0,0,0], 3)
         self.assertEqual(np.count_nonzero(result), 1)
