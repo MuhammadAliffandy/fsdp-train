@@ -61,3 +61,14 @@ cat "$(cat logs/sam_parts_test/latest_output.txt)/progress.json"
 ```
 
 The exit-record path is expected to be absent while a supervised evaluation is still running.
+
+The first supervised DGX attempt exited with `SIGTERM` after about46seconds. Model loading and the first class inference succeeded; termination followed preparation of test_01/class3. The supervisor received no termination signals. Measured cgroup memory limits were unlimited and all OOM counters were zero before and after. This does not identify the sender or establish a system-wide memory diagnosis. It does not support blaming the model loss, dataset size or a CUDA OOM.
+
+The launcher now delegates through `run_sam_parts_test_observed.py`, which installs the existing `fsdp_signal_provenance` module before importing PyTorch/SimpleITK and native threads. On supported Linux it records the immediate SIGTERM sender PID/UID, signal code and best-effort `/proc` comm/executable. It then terminates with SIGTERM, without retries or ignoring the stop request. Source files and inference recipe stay fixed. A forwarding process may be the immediate sender rather than the original initiator. The setup file records whether observation was enabled; pre-existing signal dispositions/masks are preserved if observation cannot be installed.
+
+```bash
+cat logs/sam_parts_test/latest.signal_setup.json
+cat logs/sam_parts_test/latest.signal.json
+```
+
+The sender record appears only after SIGTERM is observed. Local checks:21tests pass and1Linux-only real-signal test is skipped on the macOS workspace; the observer-to-evaluator startup order and argument forwarding are covered. Capturing the actual DGX sender requires one controlled diagnostic run.

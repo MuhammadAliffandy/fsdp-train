@@ -230,7 +230,9 @@ def evaluate(args):
         manifest_sha256=proof['manifest_sha256'], training_audit_sha256=config['audit_sha256'],
         protocol='20frozen test patients; GT class ROI/presence +5oracle corrective points;15non-FSDP classes; threshold0.5; no tuning',
         seed=2026, normalization=proof['normalization'], plans=proof['plans'], optimizer_updates=0,
-        code_sha256={n: views.digest(Path(__file__).with_name(n)) for n in ('evaluate_sam_parts_test.py', 'sam_parts_visual_report.py')}))
+        code_sha256={n: views.digest(Path(__file__).with_name(n)) for n in (
+            'evaluate_sam_parts_test.py', 'sam_parts_visual_report.py', 'run_sam_parts_test_observed.py',
+            'fsdp_signal_provenance.py')}))
     device = torch.device(args.device)
     record_stage(output, 'checking_cuda')
     if device.type != 'cuda' or not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():

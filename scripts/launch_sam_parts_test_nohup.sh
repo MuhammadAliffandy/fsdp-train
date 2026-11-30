@@ -25,7 +25,8 @@ export MPLCONFIGDIR="$LOG/.mpl-cache"
 mkdir -p "$MPLCONFIGDIR"
 OUTPUT="$PROJECT_DIR/outputs/private/$NAME"
 nohup python -u scripts/watch_sam_parts_test_process.py --record-prefix "$LOG/$NAME" -- \
-  python -u scripts/evaluate_sam_parts_test.py --source-root "$SOURCE" \
+  python -u scripts/run_sam_parts_test_observed.py --signal-report "$LOG/$NAME.signal.json" -- \
+  --source-root "$SOURCE" \
   --output "$OUTPUT" --device cuda:0 > "$LOG/$NAME.log" 2>&1 < /dev/null &
 PID=$!
 printf '%s\n' "$PID" > "$LOG/$NAME.pid"
@@ -34,6 +35,8 @@ ln -sfn "$NAME.pid" "$LOG/latest.pid"
 ln -sfn "$NAME.log" "$LOG/latest.log"
 ln -sfn "$NAME.child.json" "$LOG/latest.child.json"
 ln -sfn "$NAME.process_exit.json" "$LOG/latest.process_exit.json"
+ln -sfn "$NAME.signal.json" "$LOG/latest.signal.json"
+ln -sfn "$NAME.signal_setup.json" "$LOG/latest.signal_setup.json"
 sleep 2
 if ! kill -0 "$PID" 2>/dev/null; then
   wait "$PID" || { tail -n 60 "$LOG/$NAME.log"; exit 1; }
