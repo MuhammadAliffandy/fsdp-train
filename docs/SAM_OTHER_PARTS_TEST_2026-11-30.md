@@ -72,3 +72,15 @@ cat logs/sam_parts_test/latest.signal.json
 ```
 
 The sender record appears only after SIGTERM is observed. Local checks:21tests pass and1Linux-only real-signal test is skipped on the macOS workspace; the observer-to-evaluator startup order and argument forwarding are covered. Capturing the actual DGX sender requires one controlled diagnostic run.
+
+## Export CT and GT immediately using CPU
+
+The user supplied a signal provenance record showing the immediate SIGTERM sender as a root-owned bash process (UID0), not the Python supervisor. The initiating server rule remains unknown. To obtain the already available data without model inference, run this separate CPU-only exporter:
+
+```bash
+python scripts/export_test_ct_gt.py --output outputs/private/test_ct_gt_ready
+```
+
+This script imports no PyTorch, loads no model and opens no CUDA device. It packages existing native CT/original multiclass GT/ColorTables for all20frozen test patients, validates CT/GT scalar geometry, GT IDs and manifest FSDP counts, and enforces matching names for populated classes. Zero-voxel name differences remain recorded. It preserves original volume files byte-for-byte, stores SHA256 values and uses a plain `.tar` because the source NIfTIs are already compressed. A partial archive is renamed only after all20pairs are packaged. Existing output directories are rejected. Local checks verify all20paired tar members and checksums on synthetic fixtures, and reject a binary FSDP mask as multiclass GT;2tests pass. Actual data export still requires DGX execution.
+
+`test_ct_gt_all20.tar` contains the original full volumes and ColorTables. `test_ct_gt_images.tar.gz` contains20CPU-rendered CT/GT overviews plus metadata for transfer to the reporting workspace. The image panels display the largest annotated non-FSDP area in each native index axis with a5mm display margin; volumes retain every slice. Figures explicitly state that predictions and test scores are pending. This supplies CT/GT evidence, not the client's completed CT/GT/prediction comparison. `--no-figures` can package volumes alone. No claim is made that CPU export can bypass or resolve a server termination policy.
