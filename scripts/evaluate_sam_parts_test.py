@@ -5,6 +5,7 @@ import csv
 from datetime import datetime, timezone
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import shutil
 import tarfile
@@ -181,7 +182,8 @@ def move_model(model, device, staged=False, pause_seconds=0., progress=None):
     return model
 
 
-def compose_prediction(model, case, proof, device, seed, index, progress=None, class_pause_seconds=0.):
+def compose_prediction(model, case, proof, device, seed, index, progress=None, class_pause_seconds=0.,
+                       release_cache=False):
     from fsdp_research_model import run_sample
     prediction = np.zeros(tuple(case['native']['size']), np.uint8)
     best = np.zeros(prediction.shape, np.float32)
@@ -206,6 +208,14 @@ def compose_prediction(model, case, proof, device, seed, index, progress=None, c
         prediction[take] = label
         best[take] = full[take]
         del sample, outputs, restored, full, take
+        if device.type == 'cuda' and release_cache:
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
+            if progress:
+                progress('class_cache_released', case=case['case'], label=label,
+                         gpu_allocated_mib=torch.cuda.memory_allocated(device) / 2**20,
+                         gpu_reserved_mib=torch.cuda.memory_reserved(device) / 2**20,
+                         gpu_peak_allocated_mib=torch.cuda.max_memory_allocated(device) / 2**20)
         if class_pause_seconds:
             if device.type == 'cuda':
                 torch.cuda.synchronize(device)
@@ -248,6 +258,8 @@ def evaluate(args):
     execution = dict(cpu_threads=args.cpu_threads, staged_load=args.staged_load,
                      transfer_pause_seconds=args.transfer_pause_seconds,
                      class_pause_seconds=args.class_pause_seconds,
+                     release_cache=args.release_cache,
+                     pytorch_allocator_budget_gib=os.environ.get('FSDP_RESEARCH_GPU_MEMORY_GIB'),
                      device=args.device, precision='CUDA BF16 autocast; FP32 stored weights')
     config, summary, proof, source_config, records = frozen_inputs(args)
     output = args.output.resolve()
@@ -311,7 +323,8 @@ def evaluate(args):
         image, case = load_case(record, alias, entry['paths'])
         prediction = compose_prediction(model, case, proof, device, 2026, index,
                                         progress=lambda stage, **detail: record_stage(output, stage, **detail),
-                                        class_pause_seconds=args.class_pause_seconds)
+                                        class_pause_seconds=args.class_pause_seconds,
+                                        release_cache=args.release_cache)
         truth = np.where(np.isin(case['native_target'], views.LABELS), case['native_target'], 0).astype(np.uint8)
         record_stage(output, 'scoring_case', case=alias)
         rows = measure(alias, truth, prediction, config['mapping'], case['native']['spacing'])
@@ -381,6 +394,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--staged-load', action='store_true')
+    parser.add_argument('--release-cache', action='store_true')
     parser.add_argument('--cpu-threads', type=int, choices=range(1, 65), default=4)
     parser.add_argument('--transfer-pause-seconds', type=float, default=0.)
     parser.add_argument('--class-pause-seconds', type=float, default=0.)

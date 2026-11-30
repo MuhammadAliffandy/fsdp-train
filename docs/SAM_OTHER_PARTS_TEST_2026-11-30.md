@@ -29,6 +29,21 @@ This changes transfer pacing and CPU concurrency, not trained weights, per-class
 
 Local checks cover module transfer order and synchronization with mocked CUDA, exact CPU model state/output preservation and unchanged five-point composition under pauses. Actual CUDA model parity, DGX execution and the sudden-load hypothesis remain unverified.
 
+### Smaller allocator budget and cache release
+
+`SAM_TEST_GPU_MEMORY_GIB` now sets the same budget in GPU selection and the child PyTorch allocator. It accepts integer1to24GiB and defaults to24. This is a maximum for the PyTorch CUDA allocator, not an upfront reservation, allocation-rate limit, or total process/NVML memory ceiling. The CUDA context and libraries can consume memory outside that allocator. `SAM_TEST_RELEASE_CACHE=1` releases unused cached CUDA blocks after each class and records current allocated/reserved and peak allocated memory. Live model weights and working activations are retained as needed.
+
+For a single bounded run with an8GiBallocator budget:
+
+```bash
+GPU_ID=1 FSDP_SOURCE_ROOT="$HOME/raid/normal case_86" \
+SAM_TEST_STAGED_LOAD=1 SAM_TEST_CPU_THREADS=2 \
+SAM_TEST_GPU_MEMORY_GIB=8 SAM_TEST_RELEASE_CACHE=1 \
+bash scripts/launch_sam_parts_test_nohup.sh
+```
+
+Each class still uses the full frozen model and grid. If one class needs more than the allocator budget, evaluation stops with an OOM rather than reducing the grid, changing precision or retrying. Sequential execution, fixed prompting/scoring and signal handling remain unchanged. The user's staged attempt ended with SIGTERM from root PID930395 while the last reported PyTorch reserved value was4MiB; this does not establish a large-VRAM trigger. A smaller cap is a user-requested resource bound, not a proven fix for that root-issued stop. Actual memory needs and successful completion remain unverified on DGX.
+
 ## Inputs and preflight
 
 - Frozen original 20-patient test membership is verified against the manifest and disjoint train/validation membership.

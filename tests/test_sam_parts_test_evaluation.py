@@ -140,10 +140,16 @@ class TestInference(unittest.TestCase):
         with patch.object(evaluator.views, 'make_view', side_effect=make_view), \
              patch.object(fsdp_research_model, 'run_sample', side_effect=run_sample), \
              patch.object(evaluator.physical, 'restore_logits', side_effect=lambda a,s:a), \
+             patch.object(torch.cuda, 'synchronize'), \
+             patch.object(torch.cuda, 'empty_cache') as release, \
+             patch.object(torch.cuda, 'memory_allocated', return_value=0), \
+             patch.object(torch.cuda, 'memory_reserved', return_value=0), \
+             patch.object(torch.cuda, 'max_memory_allocated', return_value=1024), \
              patch.object(evaluator.time, 'sleep') as sleep:
-            result = evaluator.compose_prediction(None, case, proof, torch.device('cpu'), 2026, 1,
-                                                   class_pause_seconds=.5)
+            result = evaluator.compose_prediction(None, case, proof, torch.device('cuda:0'), 2026, 1,
+                                                   class_pause_seconds=.5, release_cache=True)
         self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(release.call_count, 2)
         self.assertEqual(calls, [(2,2128), (3,2129)])
         self.assertEqual(result[0,0,0], 3)
         self.assertEqual(np.count_nonzero(result), 1)
@@ -168,6 +174,42 @@ class TestInference(unittest.TestCase):
 
 
 class TestLauncherAndReport(unittest.TestCase):
+    def test_memory_budget_reaches_both_gpu_selector_and_evaluator(self):
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'scripts').mkdir()
+            source = root / 'source'
+            (source / 'labelsTr').mkdir(parents=True)
+            (source / 'ColorTable').mkdir()
+            launcher = Path(__file__).resolve().parents[1] / 'scripts/launch_sam_parts_test_nohup.sh'
+            shutil.copy(launcher, root / 'scripts' / launcher.name)
+            binary = root / 'bin'
+            binary.mkdir()
+            python = binary / 'python'
+            python.write_text('#!/usr/bin/env bash\n'
+                              'if [[ "$*" == *fsdp_research_gpu.py* ]]; then\n'
+                              '  printf "%s\\n" "$@" > "$CAPTURE_GPU_ARGS"\n'
+                              '  printf "%s\\n" GPU-fixture\n'
+                              '  exit 0\n'
+                              'fi\n'
+                              'printf "%s\\n" "$FSDP_RESEARCH_GPU_MEMORY_GIB" "$OMP_NUM_THREADS" "$@" > "$CAPTURE_EVAL_ARGS"\n')
+            python.chmod(0o755)
+            env = {**os.environ, 'PATH': str(binary) + os.pathsep + os.environ['PATH'],
+                   'FSDP_SOURCE_ROOT': str(source), 'CONDA_DEFAULT_ENV': 'fsdp-med3d',
+                   'SAM_TEST_GPU_MEMORY_GIB': '8', 'SAM_TEST_CPU_THREADS': '2',
+                   'SAM_TEST_RELEASE_CACHE': '1', 'CAPTURE_GPU_ARGS': str(root / 'gpu_args'),
+                   'CAPTURE_EVAL_ARGS': str(root / 'eval_args')}
+            result = subprocess.run(['bash', str(root / 'scripts' / launcher.name)], env=env,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            selection = (root / 'gpu_args').read_text().splitlines()
+            self.assertEqual(selection[selection.index('--memory-budget-gib') + 1], '8')
+            evaluation = (root / 'eval_args').read_text().splitlines()
+            self.assertEqual(evaluation[:2], ['8', '2'])
+            self.assertIn('--release-cache', evaluation)
+
     def test_stage_records_survive_before_patient_finishes(self):
         import json
         with tempfile.TemporaryDirectory() as folder:

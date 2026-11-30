@@ -15,8 +15,12 @@ if [[ -f "$LOG/latest.pid" ]] && kill -0 "$(cat "$LOG/latest.pid")" 2>/dev/null;
   echo 'A SAM test evaluation is already active.' >&2; exit 2
 fi
 NAME="sam_parts_test_$(date -u +%Y%m%dT%H%M%SZ)_$$"
+GPU_MEMORY_GIB="${SAM_TEST_GPU_MEMORY_GIB:-24}"
+if [[ ! "$GPU_MEMORY_GIB" =~ ^[1-9][0-9]*$ ]] || (( GPU_MEMORY_GIB > 24 )); then
+  echo 'SAM_TEST_GPU_MEMORY_GIB must be an integer from 1 to 24.' >&2; exit 2
+fi
 GPU_ARGS=(--gpu-id "${GPU_ID:-auto}" --output "$LOG/$NAME.gpu.json"
-  --min-free-gib 48 --exclude "${EXCLUDE_GPU_IDS:-0}" --memory-budget-gib 24 --reserve-gib 16)
+  --min-free-gib 48 --exclude "${EXCLUDE_GPU_IDS:-0}" --memory-budget-gib "$GPU_MEMORY_GIB" --reserve-gib 16)
 if [[ "${ALLOW_GPU_SHARING:-0}" == 1 ]]; then GPU_ARGS+=(--allow-sharing); fi
 CUDA_VISIBLE_DEVICES="$(python scripts/fsdp_research_gpu.py "${GPU_ARGS[@]}")"
 export CUDA_VISIBLE_DEVICES
@@ -29,7 +33,8 @@ if [[ "${SAM_TEST_STAGED_LOAD:-0}" == 1 ]]; then
   EVALUATION_ARGS+=(--staged-load --transfer-pause-seconds "${SAM_TEST_TRANSFER_PAUSE_SECONDS:-0.1}"
     --class-pause-seconds "${SAM_TEST_CLASS_PAUSE_SECONDS:-1}")
 fi
-export FSDP_RESEARCH_GPU_MEMORY_GIB=24 OMP_NUM_THREADS="$THREADS" MKL_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
+if [[ "${SAM_TEST_RELEASE_CACHE:-0}" == 1 ]]; then EVALUATION_ARGS+=(--release-cache); fi
+export FSDP_RESEARCH_GPU_MEMORY_GIB="$GPU_MEMORY_GIB" OMP_NUM_THREADS="$THREADS" MKL_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
 export ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS="$THREADS" PYTHONFAULTHANDLER=1
 export MPLCONFIGDIR="$LOG/.mpl-cache"
 mkdir -p "$MPLCONFIGDIR"
