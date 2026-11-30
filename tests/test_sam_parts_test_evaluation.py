@@ -1,0 +1,140 @@
+import csv
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault('MPLCONFIGDIR', str(Path(tempfile.gettempdir()) / 'sam-parts-test-mpl'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import numpy as np
+import SimpleITK as sitk
+import torch
+import evaluate_sam_parts_test as evaluator
+import fsdp_research_model
+
+
+class TestInputs(unittest.TestCase):
+    def test_original_mapping_requires_all_classes_and_no_duplicate_ids(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'colors.csv'
+            with path.open('w', newline='') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(['LabelValue', 'Name'])
+                writer.writerows((i, f'class{i}') for i in range(1, 18))
+            self.assertEqual(evaluator.mapping_at(path)['17'], 'CLASS17')
+            with path.open('a') as stream:
+                stream.write('1,other\n')
+            with self.assertRaisesRegex(ValueError, 'Duplicate'):
+                evaluator.mapping_at(path)
+
+    def test_original_multiclass_target_counts_and_geometry_are_required(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = sitk.GetImageFromArray(np.linspace(-1000, 1000, 64).reshape(4,4,4).astype(np.int16))
+            gt = np.zeros((4,4,4), np.uint8)
+            gt.ravel()[:3] = [1,9,2]
+            target = sitk.GetImageFromArray(gt)
+            paths = dict(ct=str(root/'ct.nii.gz'), gt=str(root/'gt.nii.gz'))
+            sitk.WriteImage(image, paths['ct'])
+            sitk.WriteImage(target, paths['gt'])
+            record = dict(right_voxels=1, left_voxels=1)
+            _, case = evaluator.load_case(record, 'test_01', paths)
+            self.assertIn(2, case['native_target'])
+            with self.assertRaisesRegex(ValueError, 'counts differ'):
+                evaluator.load_case(dict(right_voxels=2, left_voxels=1), 'test_01', paths)
+            target.SetOrigin((3.,0.,0.))
+            sitk.WriteImage(target, paths['gt'])
+            with self.assertRaisesRegex(ValueError, 'geometry differs'):
+                evaluator.load_case(record, 'test_01', paths)
+
+
+class TestInference(unittest.TestCase):
+    def fixture(self):
+        native = dict(size=[4]*3, spacing=[.5]*3, origin=[0.]*3, direction=np.eye(3).ravel().tolist())
+        gt = np.zeros((4,4,4), np.uint8)
+        gt[0,0,0], gt[1,1,1] = 2,3
+        case = dict(case='test_01', native=native, raw_native=gt.astype(float)-500, native_target=gt)
+        proof = dict(plans={str(k): {} for k in evaluator.views.LABELS}, normalization={})
+        return case, proof
+
+    def test_frozen_five_click_inference_and_exclusive_class_composition(self):
+        case, proof = self.fixture()
+        calls = []
+        def make_view(case, label, plan, norm):
+            return dict(label=label, native=case['native'], metadata=dict(target_retention=1.))
+        def run_sample(model, sample, device, seed):
+            self.assertTrue(torch.is_inference_mode_enabled())
+            label = sample['label']
+            calls.append((label, seed))
+            logits = torch.full((1,1,4,4,4), -20.)
+            logits[0,0,0,0,0] = 1. if label == 2 else 2.
+            return None, {5: dict(refined=logits)}
+        with patch.object(evaluator.views, 'make_view', side_effect=make_view), \
+             patch.object(fsdp_research_model, 'run_sample', side_effect=run_sample), \
+             patch.object(evaluator.physical, 'restore_logits', side_effect=lambda a,s:a):
+            result = evaluator.compose_prediction(None, case, proof, torch.device('cpu'), 2026, 1)
+        self.assertEqual(calls, [(2,2128), (3,2129)])
+        self.assertEqual(result[0,0,0], 3)
+        self.assertEqual(np.count_nonzero(result), 1)
+
+    def test_truncated_test_roi_fails_without_grid_retuning(self):
+        case, proof = self.fixture()
+        with patch.object(evaluator.views, 'make_view', return_value=dict(metadata=dict(target_retention=.9))):
+            with self.assertRaisesRegex(ValueError, 'no grid retuning'):
+                evaluator.compose_prediction(None, case, proof, torch.device('cpu'), 2026, 1)
+
+    def test_metric_uses_final_map_and_excludes_fsdp(self):
+        case, _ = self.fixture()
+        prediction = case['native_target'].copy()
+        prediction[0,0,0] = 3
+        case['native_target'][2,2,2] = 1
+        rows = evaluator.measure('test_01', case['native_target'], prediction,
+                                 {'2':'A', '3':'B'}, [.5]*3,
+                                 lambda *args:dict(surface_dice_1mm=0., surface_dice_0_5mm=0.))
+        self.assertEqual([r['label'] for r in rows], [2,3])
+        self.assertEqual(rows[0]['volume_dice'], 0.)
+        self.assertAlmostEqual(rows[1]['volume_dice'], 2/3)
+
+
+class TestLauncherAndReport(unittest.TestCase):
+    def test_gpu_selection_failure_never_starts_evaluation(self):
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            source = root / 'source'
+            (source / 'labelsTr').mkdir(parents=True)
+            (source / 'ColorTable').mkdir()
+            launcher = Path(__file__).resolve().parents[1] / 'scripts/launch_sam_parts_test_nohup.sh'
+            shutil.copy(launcher, scripts / launcher.name)
+            binary = root / 'bin'
+            binary.mkdir()
+            python = binary / 'python'
+            python.write_text('#!/usr/bin/env bash\n'
+                              'if [[ "$*" == *fsdp_research_gpu.py* ]]; then exit 2; fi\n'
+                              'touch evaluator_started\n')
+            python.chmod(0o755)
+            env = {**os.environ, 'PATH': str(binary)+os.pathsep+os.environ['PATH'],
+                   'FSDP_SOURCE_ROOT': str(source), 'CONDA_DEFAULT_ENV': 'fsdp-med3d'}
+            result = subprocess.run(['bash', str(scripts/launcher.name)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse((root/'evaluator_started').exists())
+            self.assertFalse((root/'logs/sam_parts_test/latest.pid').exists())
+
+    def test_test_gallery_does_not_claim_validation_or_no_test_access(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            patient = dict(case='test_01', volume_dice=.5, overview='view.png', classes=[])
+            evaluator.plots.gallery(root, [patient], {}, .5, .6, None, split='test')
+            markup = (root/'index.html').read_text()
+            self.assertIn('assisted test', markup)
+            self.assertNotIn('Test data were not inspected', markup)
+            self.assertNotIn('validation visual review', markup)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,45 @@
+# Frozen SAM other-parts test evaluation
+
+The 30 November raw-data audit found 20 multiclass test annotation candidates in the mounted directory `~/xxdrive/normal case (86)`. The user then restored `labelsTr` and `ColorTable` to `~/raid/normal case_86`. The 14:45 DGX audit reports 20 multiclass candidates at the original manifest paths, alongside the 20 binary FSDP processed masks. Original manifest paths remain unchanged. Processed test masks contain only the FSDP union; these are not substituted for multiclass GT. The evaluation preflight still verifies ColorTables and CT/GT geometry for every test patient.
+
+From the DGX project directory, with `fsdp-med3d` active:
+
+```bash
+git pull --ff-only origin main
+FSDP_SOURCE_ROOT="$HOME/raid/normal case_86" \
+GPU_ID=auto bash scripts/launch_sam_parts_test_nohup.sh
+tail -n 60 -f logs/sam_parts_test/latest.log
+```
+
+The launcher excludes physical GPU0 by default and requires an idle GPU with 48GiB free. To use another eligible physical device, set `GPU_ID` to its index. Sharing is enabled only with `ALLOW_GPU_SHARING=1`; the free-memory check still applies. No other process is stopped. GPU selection is a launch-time check, not a reservation. The visible process GPU is capped at24GiB. Existing training jobs and trained source checkpoints are not modified.
+
+## Inputs and preflight
+
+- Frozen original 20-patient test membership is verified against the manifest and disjoint train/validation membership.
+- The selected non-FSDP run is `sam_other_parts_20261127T084702Z_384068`. Its `model_best.pth` must match the validation summary checksum and checkpoint metadata.
+- The training audit, manifest checksum, class mapping, computational helper hashes, SAM source, foundation configuration and package versions are verified.
+- CT is read from the existing processed native CT when available, with the raw dataset as fallback. Native scalar image geometry must match the raw multiclass GT. CT must be finite and nonconstant, and must not consist entirely of label IDs0..17.
+- GT is read from the raw dataset's `labelsTr`, and mapping from its `ColorTable`. RFSDP/LFSDP voxel counts must match the frozen manifest. Every source file is hashed at preflight and checked again before inference.
+- All20patients pass preflight before the model is loaded. A missing, mismatched or unscorable patient stops evaluation; no patient is silently removed.
+
+## Protocol
+
+This is **assisted test evaluation** of15non-FSDP classes. Class presence, ROI centers and five corrective oracle points are derived from test GT, matching the assisted validation protocol. RFSDP1/LFSDP9 are excluded from the predictions and metrics. Frozen training-derived normalization and per-class grids are reused. No optimizer, backward pass, threshold search, model selection or test-driven grid adjustment is performed. A target extending beyond the frozen field causes failure rather than retuning.
+
+Each class's fifth-point logits are restored to native geometry. The greatest positive logit wins at overlaps, with nonpositive voxels assigned background (sigmoid threshold0.5). Metrics are computed on this final mutually exclusive class map. Per-class scores are averaged over GT-present classes within each patient, then across all20test patients. Absent-class localization remains outside this protocol. The 85.7441% Volume Dice reported previously is still a validation result; the independent test score is unknown until this evaluation completes.
+
+## Outputs
+
+The launcher prints a unique directory under `outputs/private/sam_parts_test_*`; its path is also saved in `logs/sam_parts_test/latest_output.txt`.
+
+- `summary.json`: complete only after all20patients finish; scores, assisted protocol and checkpoint identity.
+- `patients.csv`, `case_classes.csv`: patient and structure scores, TP/FP/FN, precision, recall, Volume Dice, Surface Dice0.5/1mm and HD95.
+- `volumes/test_XX/`: CT, original17-class GT, non-FSDP GT and non-FSDP prediction, all at original CT size/spacing/origin/direction.
+- `figures/`: each patient's overview and each annotated structure, with registered CT/GT/prediction/error views. Native index planes with largest GT-or-prediction area are displayed and labeled as such; the full NIfTI files retain every slice.
+- `index.html`: offline gallery of every evaluated patient and annotated structure.
+- `*_images.tar.gz`: figures, gallery and scores for transfer to the reporting workspace/PPT; native volumes remain on DGX separately.
+- `inputs.json`: private source paths, patient mapping, checksums and counts, excluded from the image archive.
+
+`failure.json` and `progress.json` identify incomplete runs. Existing output directories are never overwritten. The script requires12GiBfree at startup and checks the2GiBfloor between patient exports.
+
+Local verification: seven CPU tests cover source mappings/counts/geometry, frozen five-point inference under `inference_mode`, class overlap handling, rejection of truncated test ROI without grid changes, scoring the final map, GPU selection failure, and truthful test labeling in the gallery. Full checkpoint inference, actual test scores, CT visuals and PPT additions require the DGX run and subsequent artifact transfer.
