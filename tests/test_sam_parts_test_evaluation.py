@@ -240,12 +240,15 @@ class TestLauncherAndReport(unittest.TestCase):
                    'SAM_TEST_RELEASE_CACHE': '1', 'CAPTURE_GPU_ARGS': str(root / 'gpu_args'),
                    'CAPTURE_EVAL_ARGS': str(root / 'eval_args'), 'SAM_TEST_USE_CACHE': '1',
                    'SAM_TEST_ALLOW_PARTIAL_FOV': '1',
+                   'GPU_ID': '0', 'EXCLUDE_GPU_IDS': '',
                    'CAPTURE_ORDER': str(root / 'order'), 'CAPTURE_CACHE_CUDA': str(root / 'cache_cuda')}
             result = subprocess.run(['bash', str(root / 'scripts' / launcher.name)], env=env,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             selection = (root / 'gpu_args').read_text().splitlines()
             self.assertEqual(selection[selection.index('--memory-budget-gib') + 1], '8')
+            self.assertEqual(selection[selection.index('--gpu-id') + 1], '0')
+            self.assertEqual(selection[selection.index('--exclude') + 1], '')
             evaluation = (root / 'eval_args').read_text().splitlines()
             self.assertEqual(evaluation[:2], ['8', '2'])
             self.assertIn('--release-cache', evaluation)

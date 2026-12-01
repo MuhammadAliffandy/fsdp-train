@@ -49,8 +49,13 @@ if [[ "${SAM_TEST_USE_CACHE:-0}" == 1 ]]; then
     2>&1 | tee "$LOG/$NAME.cache.log"
   EVALUATION_ARGS+=(--cache-dir "$CACHE")
 fi
-GPU_ARGS=(--gpu-id "${GPU_ID:-auto}" --output "$LOG/$NAME.gpu.json"
-  --min-free-gib 48 --exclude "${EXCLUDE_GPU_IDS:-0}" --memory-budget-gib "$GPU_MEMORY_GIB" --reserve-gib 16)
+GPU_REQUEST="${GPU_ID:-auto}"
+DEFAULT_EXCLUDES=0
+if [[ "$GPU_REQUEST" == 0 ]]; then DEFAULT_EXCLUDES=""; fi
+GPU_EXCLUDES="${EXCLUDE_GPU_IDS-$DEFAULT_EXCLUDES}"
+echo "GPU request=$GPU_REQUEST; excluded=[$GPU_EXCLUDES]"
+GPU_ARGS=(--gpu-id "$GPU_REQUEST" --output "$LOG/$NAME.gpu.json"
+  --min-free-gib 48 --exclude "$GPU_EXCLUDES" --memory-budget-gib "$GPU_MEMORY_GIB" --reserve-gib 16)
 if [[ "${ALLOW_GPU_SHARING:-0}" == 1 ]]; then GPU_ARGS+=(--allow-sharing); fi
 CUDA_VISIBLE_DEVICES="$(python scripts/fsdp_research_gpu.py "${GPU_ARGS[@]}")"
 export CUDA_VISIBLE_DEVICES
