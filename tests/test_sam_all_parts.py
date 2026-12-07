@@ -109,6 +109,8 @@ class AllPartsTests(unittest.TestCase):
             summary = dict(checkpoint_sha256='fixture', best_epoch=20)
             with patch.object(evaluator, 'frozen_inputs', return_value=(config, summary, proof, dict(parameters={}), [])), \
                  patch.object(experiment.views, 'make_view', side_effect=sample), \
+                 patch.object(experiment.grid_fitting, 'fit', side_effect=lambda rows, plans, report:
+                              {str(k): plans[str(k)] for k in experiment.FSDP}), \
                  patch.object(torch.cuda, '_lazy_init', side_effect=AssertionError('CPU preparation used CUDA')):
                 experiment.prepare(args)
             prepared = experiment.read(args.cache_dir / 'prepared.json')

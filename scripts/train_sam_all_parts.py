@@ -13,6 +13,7 @@ import torch
 import physical_fsdp as physical
 import sam_other_parts_data as views
 from sam_parts_test_cache import atomic_json, save_tensor, checked_path
+import sam_all_parts_grid as grid_fitting
 
 LABELS = tuple(range(1, 18))
 FSDP = (1, 9)
@@ -40,7 +41,8 @@ def prepare(args):
     identity = dict(source_checkpoint_sha256=summary['checkpoint_sha256'],
                     source_config_sha256=views.digest(args.source_run / 'config.json'),
                     source_audit_sha256=views.digest(args.source_audit), manifest_sha256=proof['manifest_sha256'],
-                    code_sha256=views.digest(Path(__file__)), normalization=proof['normalization'])
+                    code_sha256=views.digest(Path(__file__)), normalization=proof['normalization'],
+                    grid_code_sha256=views.digest(Path(grid_fitting.__file__)))
     root = args.cache_dir.resolve()
     for protected in (args.source_run.resolve(), Path(proof['prepared_path']).resolve().parent.parent):
         if root == protected or root.is_relative_to(protected):
@@ -83,6 +85,13 @@ def prepare(args):
         shape = np.array([96, 160, 208])
         plans = {**proof['plans'], **{str(k): dict(shape=shape.tolist(),
                  spacing=np.maximum(.25, (np.max(extents[k], axis=0) + 12) / (shape - 1)).tolist()) for k in FSDP}}
+        fitted_path = root / 'fsdp_grid_plans.json'
+        if fitted_path.exists() and read(fitted_path)['identity'] == identity:
+            fitted = read(fitted_path)['plans']
+        else:
+            fitted = grid_fitting.fit(rows, plans, root / 'grid_planning.json')
+            atomic_json(fitted_path, dict(identity=identity, plans=fitted))
+        plans.update(fitted)
         entries = dict(train=[], val=[])
         for row in rows:
             case = torch.load(row['path'], map_location='cpu', weights_only=False)
@@ -348,6 +357,8 @@ def main():
     check_cohort(bundle['rows'])
     if views.digest(Path(__file__)) != bundle['identity']['code_sha256']:
         raise ValueError('Experiment code changed after cache preparation')
+    if views.digest(Path(grid_fitting.__file__)) != bundle['identity']['grid_code_sha256']:
+        raise ValueError('Grid planning code changed after cache preparation')
     from evaluate_sam_parts_test import frozen_inputs
     _, verified, original_proof, _, _ = frozen_inputs(SimpleNamespace(
         run_dir=args.source_run, audit=args.source_audit, manifest=args.manifest))

@@ -1,5 +1,11 @@
 # December 2026 experiment logbook
 
+## 7 December: FSDP training-grid roundtrip gate at train_26
+
+DGX CPU staging reached train_26/C01and stopped with target retention1.0but label roundtrip Dice0.9150209455, below0.95. No model training result was produced by this failure. The mismatch indicates insufficient native-label reconstruction fidelity under the initial grid despite full physical target coverage; the screenshot does not establish its precise voxel-level cause.
+
+Added a train-only FSDP grid qualifier before staging. It searches8origin phases at spacing factors1.0/0.8/0.6, keeps tensor dimensions unchanged, and accepts a class plan only after every training case passes full retention and the original0.95roundtrip gate. Finer spacing can shrink the physical field and is rejected when any training target is truncated. Other15class plans, normalization and frozen source weights remain unchanged. Both experiment arms use the same selected FSDP plans; validation/test never choose them. A label-only probe avoids repeated CT/context preprocessing and matches the existing physical preprocessing calculations in regression checks. Candidate failures and selected plan identities are persisted; no candidate passing means a diagnostic stop rather than a lowered gate. Real train_26improvement and actual training still require DGX verification.
+
 ## 7 December: FSDP-focused 17-structure experiment prepared
 
 The user authorized testing whether the successful15-structure checkpoint can support RFSDP/LFSDP learning together with other anatomy. Added a separate17-structure continuation experiment without changing frozen source trainer/data files. Warm-start weights/config/epoch/checksums are verified. Training/validation membership is restricted to53/10and train_28remains excluded; test image/annotation/cache files are not read. The existing train-derived normalization/15class plans remain fixed; additional FSDP plans are derived solely from training extents and must pass retention/roundtrip checks.
