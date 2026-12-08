@@ -1,5 +1,13 @@
 # December 2026 experiment logbook
 
+## 8 December: completed FSDP-only versus joint17 comparison reported
+
+The user supplied a compact DGX summary for `sam_all_parts_20261207T125308Z_826462`. Both arms report complete at15epochs. The FSDP-only arm selected epoch1with validation bilateral FSDP Volume Dice46.14%; joint17selected epoch5with43.89%. The joint recipe is lower by approximately2.25percentage points using the rounded supplied scores. Planned budget was30epochs per arm; completion at15is consistent with the configured early-stop checks, but the full summaries/history have not yet been inspected locally.
+
+These are validation scores, not new independent test scores. The comparison does not support promoting joint17as an improvement in FSDP under this recipe. Both arms start from the same learned15-structure weights and match total ROI/update budget per completed epoch; joint17allocates50%oftraining views to FSDP versus100%inthecontrol. Therefore FSDP exposure is not matched, and the result does not isolate the effect of auxiliary anatomy from reduced FSDP-specific training. The previously reported15non-FSDP test Volume Dice85.3890%still concerns different targets and does not establish FSDP performance.
+
+Before a further long run, inspect each arm's epoch0metrics, full FSDP validation history, FSDP/auxiliary loss history and per-patient/per-side best-checkpoint predictions. Early best epochs alone do not establish overfitting, annotation error or a gradient fault. No new model changes or retraining were launched from this compact report.
+
 ## 7 December: FSDP training-grid roundtrip gate at train_26
 
 DGX CPU staging reached train_26/C01and stopped with target retention1.0but label roundtrip Dice0.9150209455, below0.95. No model training result was produced by this failure. The mismatch indicates insufficient native-label reconstruction fidelity under the initial grid despite full physical target coverage; the screenshot does not establish its precise voxel-level cause.
