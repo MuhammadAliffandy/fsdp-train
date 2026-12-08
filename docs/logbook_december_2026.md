@@ -1,5 +1,13 @@
 # December 2026 experiment logbook
 
+## 8 December: completed merge audit shows a small net Dice benefit
+
+The user's completion screenshot reports `complete=true`, returncode0and no signal after both arms finish. FSDP-only best epoch1: premerge bilateral patient-macro Volume Dice0.46099649933180664(46.0996%), final17map0.46142579685829965(46.1426%), delta+0.04293percentage points;10trueFSDPvoxels are displaced and46falseFSDPpositive voxels removed. Joint17best epoch5: premerge0.43620407106213843(43.6204%), final0.43891613524155837(43.8916%), delta+0.27121percentage points;2trueFSDPvoxels are displaced and109falsepositive voxels removed. Counts are totals, while Dice is patient-macro; they should not be combined as one global-Dice calculation.
+
+The large remaining FSDP deficit is already present before merging. Under this frozen assisted validation protocol, removing the17-class merge would not recover a large missing gain; the net measured effect is slightly beneficial in both arms. This narrows the diagnosis but does not establish a specific preprocessing, annotation or optimization fault. Existing before/after patient confusion counts, precision/recall and native masks should next be inspected to distinguish oversegmentation from missed target. FSDP train-set Dice for the selected checkpoint is still needed before concluding underfitting versus a generalization gap. No new training or test evaluation is implied by this diagnostic completion.
+
+The screenshot reports checkpoint hashes `071c33eeac806ba20ca69290b5e90d5e6b1dc2c71d5dd9d0276b7149b3d735a0`(FSDP-only) and `0e07c5b2fb12d4753f065e0e662c24f685cb148cbd194a9abb2e594ea9c5bb4b`(joint17). These values and metrics are transcribed from the supplied report; source masks and complete resumed-audit JSON have not been independently inspected locally. The diagnostic remains10-patient validation with GTROI/five points and zero optimizer updates, not a new independent test result.
+
 ## 8 December: merge audit interrupted after nine FSDP-only patients
 
 The supplied screenshot for `sam_fsdp_merge_audit_20261208T080823Z_3606488` shows FSDP-only validation cases1through9completed and SIGTERM(-15) during val_10/class1. Joint17results are not shown. Most displayed before/after scores are equal or slightly improved; val_08drops from56.77%to55.77%with10trueFSDPvoxels lost. These partial observations do not yet establish the complete audit result or the effect in joint17. The screenshot provides no signal-sender identity or termination reason.
