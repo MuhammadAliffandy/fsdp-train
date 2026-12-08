@@ -1,5 +1,11 @@
 # December 2026 experiment logbook
 
+## 8 December: frozen FSDP merge diagnostic prepared
+
+The user authorized checking whether FSDP is already wrong before merging or loses predictions to the other15structures. Added a separate frozen-checkpoint validation audit for both completed arms, without modifying the source trainer, old cache or model weights. Default replay uses only RFSDP/LFSDP and reuses saved17-class exports after native geometry and exact per-class/FSDP confusion-count reproduction checks. An explicit full replay option recomputes all classes. The same cached views, five-point seeds, threshold0.5, BF16and native scoring are retained; no optimizer or test image access is introduced.
+
+The diagnostic reports before/after patient-macro FSDP Dice, competitor classes, true FSDP voxels lost and false positives removed, plus per-side binary/two-class/final-map metrics. It does not assume every merge conflict harms net Dice. A saved final FSDP mask inconsistent with replayed FSDP stops attribution rather than silently continuing. Native audit masks and private CSV/JSON records are written separately from the source experiment. Local synthetic checks cover correct attribution, net Dice improvement despite a true-positive loss, rejection of nonreproducing source maps, exact frozen five-point seeds, FSDP-only replay/full-replay class ordering and ties, inference-mode execution and no audit start after GPU selection failure. Actual before/after Dice, affected anatomy and cause remain unverified until manual DGX execution.
+
 ## 8 December: completed FSDP-only versus joint17 comparison reported
 
 Additional user-supplied screenshot: both arms start at18.28%validation FSDP Volume Dice. FSDP-only reaches46.14%(approximately+27.86percentage points); joint17reaches43.89%(+25.61points). At the respective FSDP-selected best checkpoints, the other15structures score17.06%inthecontrol versus84.82%injoint17, a67.76point difference. Both report early stopping. These observations demonstrate substantial FSDP improvement from the shared warm start and a strong multi-task retention advantage for joint17relative to the control, while the control still leads on the primary FSDP score by2.25points. They do not establish an80%FSDP result.
