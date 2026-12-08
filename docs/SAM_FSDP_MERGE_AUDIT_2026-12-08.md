@@ -12,6 +12,19 @@ Outputs separate true FSDP voxels displaced to other classes from FSDP false pos
 
 ## DGX command
 
+### Continue from an interrupted audit
+
+`SAM_MERGE_RESUME_FROM` points to a prior audit output. A new output folder/log is created; old files are never overwritten. Completed patient JSON and all four native masks must exist. Native geometry/GT, before/after metrics, final-map pixels against the frozen source export, source-export checksum, displacement counts and competitor/per-side exclusive metrics are checked. New records additionally bind checkpoint and artifact checksums. Incomplete cases are recomputed; inconsistent completed records stop rather than being silently accepted. Models are loaded lazily only when an arm has an unfinished patient.
+
+```bash
+merge_previous_output=$(cat logs/sam_fsdp_merge_audit/latest_output.txt)
+GPU_ID=auto EXCLUDE_GPU_IDS="" ALLOW_GPU_SHARING=1 \
+SAM_MERGE_RESUME_FROM="$merge_previous_output" \
+bash scripts/launch_sam_fsdp_merge_audit.sh
+```
+
+The pointer must be captured before launching, because the new launcher updates it. Logs show `verified saved result reused; no inference`. Independent binary-side metrics in old records lack saved raw-side masks, so they are retained as prior-run values and marked `resumed_legacy_side_metrics`; bilateral and exclusive-side metrics are verified from saved native masks. A full-replay request does not reuse old two-class replay records. Reuse requires the original exported17-class predictions to remain available. New patient records are committed after all native masks are written, with artifact checksums. No automatic restart, signal suppression or changed inference recipe is introduced. A recurring external stop still requires checking the server's permitted execution/allocation rules.
+
 With `fsdp-med3d` active, from the project directory:
 
 ```bash

@@ -1,5 +1,11 @@
 # December 2026 experiment logbook
 
+## 8 December: merge audit interrupted after nine FSDP-only patients
+
+The supplied screenshot for `sam_fsdp_merge_audit_20261208T080823Z_3606488` shows FSDP-only validation cases1through9completed and SIGTERM(-15) during val_10/class1. Joint17results are not shown. Most displayed before/after scores are equal or slightly improved; val_08drops from56.77%to55.77%with10trueFSDPvoxels lost. These partial observations do not yet establish the complete audit result or the effect in joint17. The screenshot provides no signal-sender identity or termination reason.
+
+Added manual continuation into a new output directory from a prior audit, verifying completed JSON/native masks against frozen GT, source exports, confusion counts and conflict attribution. Models load only for unfinished cases. The original partial output remains retained. Legacy independent binary-side metrics cannot be reconstructed from the saved exclusive masks and remain explicitly marked as carried-forward values; primary bilateral/exclusive metrics are reverified. New patient JSON is committed after mask writes and records checkpoint/artifact checksums. No automatic retries or ignored signals are added. Actual continuation and complete before/after findings remain pending DGX execution.
+
 ## 8 December: frozen FSDP merge diagnostic prepared
 
 The user authorized checking whether FSDP is already wrong before merging or loses predictions to the other15structures. Added a separate frozen-checkpoint validation audit for both completed arms, without modifying the source trainer, old cache or model weights. Default replay uses only RFSDP/LFSDP and reuses saved17-class exports after native geometry and exact per-class/FSDP confusion-count reproduction checks. An explicit full replay option recomputes all classes. The same cached views, five-point seeds, threshold0.5, BF16and native scoring are retained; no optimizer or test image access is introduced.

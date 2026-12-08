@@ -105,6 +105,95 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
+def load_completed_case(previous, arm, case, expected, source_export, checkpoint_sha256, full_replay=False):
+    folder = previous / arm
+    alias = case['case']
+    record = folder / f'{alias}.json'
+    names = ('fsdp_before', 'prediction17_after', 'fsdp_gt', 'true_fsdp_lost_to_other_classes')
+    files = {name: folder / f'{alias}_{name}.nii.gz' for name in names}
+    if not record.is_file() or not source_export.is_file() or not all(path.is_file() for path in files.values()):
+        return None
+    patient = experiment.read(record)
+    if bool(patient.get('replay_full17', False)) != full_replay:
+        return None
+    if patient['case'] != alias or patient.get('source_prediction_sha256') != views.digest(source_export):
+        raise ValueError('Resume source prediction provenance differs; retain old results and start a separate audit')
+    if patient.get('checkpoint_sha256', checkpoint_sha256) != checkpoint_sha256:
+        raise ValueError('Resume checkpoint identity differs')
+    masks = {}
+    reference = physical.image_xyz(case['native_target'], case['native'])
+    for name, path in files.items():
+        if patient.get('artifact_sha256') and views.digest(path) != patient['artifact_sha256'][name]:
+            raise ValueError('Completed audit artifact checksum changed')
+        image = physical.sitk.ReadImage(str(path))
+        if not geometry_matches(image, reference):
+            raise ValueError('Completed audit mask geometry differs')
+        masks[name] = physical.xyz(image)
+    original = physical.xyz(physical.sitk.ReadImage(str(source_export)))
+    if not np.array_equal(masks['prediction17_after'], original):
+        raise ValueError('Completed audit after-map differs from frozen source export')
+    before, after = masks['fsdp_before'], masks['prediction17_after']
+    if not np.isin(before, (0, 1, 9)).all():
+        raise ValueError('Invalid resumed before-map labels')
+    truth = case['native_target']
+    gt = np.isin(truth, (1, 9))
+    if not np.array_equal(masks['fsdp_gt'], np.where(gt, truth, 0)):
+        raise ValueError('Completed audit GT differs from frozen native GT')
+    pre, post = np.isin(before, (1, 9)), np.isin(after, (1, 9))
+    if (post & ~pre).any():
+        raise ValueError('Completed final FSDP is not a subset of before-map')
+    lost = pre & gt & ~post
+    if not np.array_equal(masks['true_fsdp_lost_to_other_classes'], lost):
+        raise ValueError('Completed audit lost-voxel mask differs')
+    for name, pred in (('before', pre), ('after', post)):
+        actual = metrics(gt, pred)
+        if actual != patient[name]:
+            raise ValueError('Completed audit metrics differ from saved native masks')
+    if any(patient['after'][key] != expected['fsdp'][key] for key in ('tp', 'fp', 'fn')):
+        raise ValueError('Completed audit does not reproduce frozen checkpoint score')
+    if (int(lost.sum()) != patient['true_fsdp_voxels_lost'] or
+            int((pre & ~gt & ~post).sum()) != patient['false_fsdp_voxels_removed']):
+        raise ValueError('Completed audit displacement counts differ')
+    if sorted(c['label'] for c in patient['conflicts']) != np.unique(after[pre & ~post]).tolist():
+        raise ValueError('Completed audit conflict class coverage differs')
+    for conflict in patient['conflicts']:
+        won = pre & ~post & (after == conflict['label'])
+        if (int(won.sum()) != conflict['displaced_voxels'] or
+                int((won & gt).sum()) != conflict['true_fsdp_voxels_lost'] or
+                int((won & ~gt).sum()) != conflict['false_fsdp_voxels_removed']):
+            raise ValueError('Completed audit conflict attribution differs')
+    for label in (1, 9):
+        side = patient['sides'][str(label)]
+        if (side['fsdp_exclusive_before'] != metrics(truth == label, before == label)
+                or side['all17_after'] != metrics(truth == label, after == label)):
+            raise ValueError('Completed per-side exclusive metrics differ')
+    patient.update(checkpoint_sha256=checkpoint_sha256, resumed_from=str(record.resolve()),
+                   resumed_record_sha256=views.digest(record),
+                   resumed_legacy_side_metrics=patient.get('resumed_legacy_side_metrics',
+                                                           not bool(patient.get('artifact_sha256'))))
+    return patient, files
+
+
+def load_model(bundle, root, summary, config, device):
+    from train_sam_refine32 import build
+    from fsdp_research_model import ResearchModel
+    np.random.seed(2026)
+    torch.manual_seed(2026)
+    params = bundle['source_parameters']
+    original, _ = build(SimpleNamespace(sam_dir=Path(params['sam_dir']), checkpoint=Path(params['checkpoint'])))
+    model = ResearchModel.from_foundation(original, 'history')
+    del original
+    saved = torch.load(root / 'model_best.pth', map_location='cpu', weights_only=False)
+    if saved['config'] != config or saved['epoch'] != summary['best_epoch']:
+        raise ValueError('Selected checkpoint config/epoch differs')
+    model.load_state_dict(saved['model_state_dict'], strict=True)
+    del saved
+    model = model.to(device).eval()
+    model.requires_grad_(False)
+    model.amp_dtype = torch.bfloat16
+    return model
+
+
 def audit(args):
     from evaluate_sam_parts_test import frozen_inputs
     bundle = experiment.read(args.cache_dir / 'prepared.json')
@@ -148,27 +237,11 @@ def audit(args):
     device = torch.device(args.device)
     if device.type != 'cuda' or not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise ValueError('Use the original CUDA/BF16 environment')
-    from train_sam_refine32 import build
-    from fsdp_research_model import ResearchModel
     from train_fsdp_research import allocator_limit
     allocator_limit(device)
     results = {}
     for arm, (root, summary, config) in sources.items():
-        progress('loading_model_cpu', arm=arm)
-        np.random.seed(2026)
-        torch.manual_seed(2026)
-        params = bundle['source_parameters']
-        original, _ = build(SimpleNamespace(sam_dir=Path(params['sam_dir']), checkpoint=Path(params['checkpoint'])))
-        model = ResearchModel.from_foundation(original, 'history')
-        del original
-        saved = torch.load(root / 'model_best.pth', map_location='cpu', weights_only=False)
-        if saved['config'] != config or saved['epoch'] != summary['best_epoch']:
-            raise ValueError('Selected checkpoint config/epoch differs')
-        model.load_state_dict(saved['model_state_dict'], strict=True)
-        del saved
-        model = model.to(device).eval()
-        model.requires_grad_(False)
-        model.amp_dtype = torch.bfloat16
+        model = None
         out = args.output / arm
         out.mkdir()
         patients = []
@@ -178,9 +251,28 @@ def audit(args):
             if views.digest(row['path']) != row['sha256']:
                 raise ValueError('Native validation cache changed')
             case = torch.load(row['path'], map_location='cpu', weights_only=False)
+            if args.resume_from is not None:
+                source_export = root / 'best_exports' / f'{row["case"]}_prediction17.nii.gz'
+                completed = load_completed_case(args.resume_from, arm, case, expected[row['case']],
+                                                source_export, summary['checkpoint_sha256'], args.full_replay)
+                if completed is not None:
+                    patient, files = completed
+                    if shutil.disk_usage(out).free < 2 * 2**30:
+                        raise ValueError('Insufficient free space to copy completed audit masks')
+                    for name, path in files.items():
+                        shutil.copy2(path, out / path.name)
+                    patient['artifact_sha256'] = {name: views.digest(out / path.name) for name, path in files.items()}
+                    atomic_json(out / f'{row["case"]}.json', patient)
+                    patients.append(patient)
+                    print(f'{arm}/{row["case"]}: verified saved result reused; no inference', flush=True)
+                    del case
+                    continue
             entries = [e for e in bundle['entries']['val'] if e['case'] == row['case']]
             if [e['label'] for e in entries] != sorted(k for k in range(1, 18) if row['counts'][str(k)]):
                 raise ValueError('Frozen validation view order/coverage differs')
+            if model is None:
+                progress('loading_model_cpu', arm=arm)
+                model = load_model(bundle, root, summary, config, device)
             before, sides, final = infer_fsdp(model, case, entries, args.cache_dir, device,
                 args.full_replay, lambda stage, **kw: progress(stage, arm=arm, **kw))
             source_prediction = None
@@ -194,8 +286,9 @@ def audit(args):
             patient = compare(case, before, sides, final, bundle['mapping'])
             if source_prediction is not None:
                 patient['source_prediction_sha256'] = views.digest(source_prediction)
+            elif (root / 'best_exports' / f'{row["case"]}_prediction17.nii.gz').is_file():
+                patient['source_prediction_sha256'] = views.digest(root / 'best_exports' / f'{row["case"]}_prediction17.nii.gz')
             patients.append(patient)
-            atomic_json(out / f'{row["case"]}.json', patient)
             if shutil.disk_usage(out).free < 2 * 2**30:
                 raise ValueError('Stopping audit before free disk falls below2GiB')
             lost = np.isin(before, (1, 9)) & np.isin(case['native_target'], (1, 9)) & ~np.isin(final, (1, 9))
@@ -203,6 +296,11 @@ def audit(args):
                                ('fsdp_gt', np.where(np.isin(case['native_target'], (1, 9)), case['native_target'], 0)),
                                ('true_fsdp_lost_to_other_classes', lost.astype(np.uint8))):
                 physical.sitk.WriteImage(physical.image_xyz(mask, case['native']), str(out / f'{row["case"]}_{name}.nii.gz'), True)
+            patient['checkpoint_sha256'] = summary['checkpoint_sha256']
+            patient['replay_full17'] = args.full_replay
+            patient['artifact_sha256'] = {name: views.digest(out / f'{row["case"]}_{name}.nii.gz') for name in
+                ('fsdp_before', 'prediction17_after', 'fsdp_gt', 'true_fsdp_lost_to_other_classes')}
+            atomic_json(out / f'{row["case"]}.json', patient)
             print(f'{arm}/{row["case"]}: before={patient["before"]["volume_dice"]:.2%}; '
                   f'after={patient["after"]["volume_dice"]:.2%}; TP lost={patient["true_fsdp_voxels_lost"]}', flush=True)
             del case, before, sides, final, lost
@@ -229,6 +327,7 @@ def audit(args):
         allocator_budget_gib=os.environ.get('FSDP_RESEARCH_GPU_MEMORY_GIB'),
         full_replay=args.full_replay, cache_sha256=views.digest(args.cache_dir / 'prepared.json'),
         source_run=str(args.run_dir.resolve()), code_sha256=views.digest(Path(__file__)),
+        resumed_from=str(args.resume_from) if args.resume_from is not None else None,
         interpretation='Frozen GTROI/5points validation; premerge FSDP union versus final exclusive17map; '
                        'positive-logit winners can remove true positives and false positives; no tuning')
     atomic_json(args.output / 'summary.json', report)
@@ -247,9 +346,15 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--full-replay', action='store_true')
+    parser.add_argument('--resume-from', type=Path,
+                        help='Verify and copy completed patients from a prior interrupted audit into a new output')
     args = parser.parse_args()
     for name in ('run_dir', 'cache_dir', 'source_audit', 'manifest', 'output'):
         setattr(args, name, getattr(args, name).expanduser().resolve())
+    if args.resume_from is not None:
+        args.resume_from = args.resume_from.expanduser().resolve()
+        if not args.resume_from.is_dir() or args.resume_from == args.output:
+            parser.error('--resume-from must be a separate existing audit directory')
     torch.set_num_threads(2)
     physical.sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(2)
     existed = args.output.exists()

@@ -28,6 +28,9 @@ EXTRA_ARGS=()
 if [[ "${SAM_MERGE_FULL_REPLAY:-0}" == 1 ]]; then EXTRA_ARGS+=(--full-replay); fi
 # Keep an element on Bash3, where expanding an empty array under nounset fails.
 EXTRA_ARGS+=(--device cuda:0)
+if [[ -n "${SAM_MERGE_RESUME_FROM:-}" ]]; then
+  EXTRA_ARGS+=(--resume-from "$SAM_MERGE_RESUME_FROM")
+fi
 nohup python -u scripts/watch_sam_parts_test_process.py --record-prefix "$LOG/$NAME" -- \
   python -u scripts/audit_sam_fsdp_merge.py --run-dir "$RUN" --cache-dir "$CACHE" \
   --output "$OUTPUT" "${EXTRA_ARGS[@]}" > "$LOG/$NAME.log" 2>&1 < /dev/null &

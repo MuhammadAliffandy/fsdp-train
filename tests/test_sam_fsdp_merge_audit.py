@@ -99,6 +99,53 @@ class MergeAuditTests(unittest.TestCase):
             self.assertFalse((root / 'unexpected_audit').exists())
             self.assertFalse((root / 'logs/sam_fsdp_merge_audit/latest.pid').exists())
 
+    def completed_fixture(self, root):
+        case, mapping = self.fixture()
+        before = case['native_target'].copy()
+        before[before == 2] = 0
+        before[0, 0, 3] = 1
+        after = case['native_target'].copy()
+        after[0, 0, 1] = 2
+        after[0, 0, 3] = 2
+        expected = audit.experiment.score_case(case, after, mapping, lambda *a: {})
+        folder = root / 'fsdp_only'
+        folder.mkdir()
+        source = root / 'source_prediction.nii.gz'
+        audit.physical.sitk.WriteImage(audit.physical.image_xyz(after, case['native']), str(source), True)
+        patient = audit.compare(case, before, {1: before == 1, 9: before == 9}, after, mapping)
+        patient['source_prediction_sha256'] = audit.views.digest(source)
+        lost = np.isin(before, (1, 9)) & np.isin(case['native_target'], (1, 9)) & ~np.isin(after, (1, 9))
+        gt = np.where(np.isin(case['native_target'], (1, 9)), case['native_target'], 0)
+        for name, mask in (('fsdp_before', before), ('prediction17_after', after), ('fsdp_gt', gt),
+                           ('true_fsdp_lost_to_other_classes', lost.astype(np.uint8))):
+            audit.physical.sitk.WriteImage(audit.physical.image_xyz(mask, case['native']),
+                                         str(folder / f'val_01_{name}.nii.gz'), True)
+        audit.atomic_json(folder / 'val_01.json', patient)
+        return case, expected, source, patient
+
+    def test_resume_validates_completed_legacy_masks_without_overwriting_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            case, expected, source, original = self.completed_fixture(root)
+            before = {p.name: audit.views.digest(p) for p in (root / 'fsdp_only').iterdir()}
+            patient, files = audit.load_completed_case(root, 'fsdp_only', case, expected, source, 'frozen-checkpoint')
+            self.assertEqual(patient['before'], original['before'])
+            self.assertEqual(len(files), 4)
+            self.assertTrue(patient['resumed_legacy_side_metrics'])
+            self.assertEqual(patient['checkpoint_sha256'], 'frozen-checkpoint')
+            self.assertEqual(before, {p.name: audit.views.digest(p) for p in (root / 'fsdp_only').iterdir()})
+            (root / 'fsdp_only/val_01_fsdp_before.nii.gz').unlink()
+            self.assertIsNone(audit.load_completed_case(root, 'fsdp_only', case, expected, source, 'frozen-checkpoint'))
+
+    def test_resume_rejects_inconsistent_conflict_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            case, expected, source, patient = self.completed_fixture(root)
+            patient['true_fsdp_voxels_lost'] += 1
+            audit.atomic_json(root / 'fsdp_only/val_01.json', patient)
+            with self.assertRaisesRegex(ValueError, 'displacement counts differ'):
+                audit.load_completed_case(root, 'fsdp_only', case, expected, source, 'frozen-checkpoint')
+
 
 if __name__ == '__main__':
     unittest.main()
