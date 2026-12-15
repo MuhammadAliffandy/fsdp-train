@@ -9,6 +9,16 @@ data/manifests/*.tsv
 # Model artifacts and experiment outputs
 checkpoints/
 outputs/
+# Local presentation build files and copied review bundles
+/.presentation-draft/
+/.chart-data-*/
+/ppt_examples/
+/fsdp_diagnostic_bundle/
+/fsdp_diagnostic_bundle.tar.gz
+/slicer_4_test_cases/
+/slicer_4_test_cases.tar.gz
+/*_Joint17_CT_GT_Prediction/
+/*_Joint17_CT_GT_Prediction.tar.gz
 /test_ct_gt_images/
 /test_ct_gt_images.tar.gz
 runs/

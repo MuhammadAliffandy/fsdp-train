@@ -1,5 +1,19 @@
 # December 2026 experiment logbook
 
+## 16 December: assisted Joint17 test and review package
+
+The frozen Joint17 `hard_sampling` checkpoint completed inference on 20 test patients and a separate audit on 53 training patients, with zero optimizer updates. The test prompted each structure present in the reference using a region of interest and five corrective points derived from ground truth. All 191 prompted pairs had a nonempty prediction. These counts describe mask presence. Dice measures agreement with the reference.
+
+| Test evaluation scope | Volume Dice | Surface Dice at 0.5 mm | Surface Dice at 1 mm |
+| --- | ---: | ---: | ---: |
+| All annotated structures | 75.99% | 88.10% | 93.45% |
+| Non-FSDP structures | 85.26% | 92.42% | 96.42% |
+| Bilateral FSDP | 42.23% | 72.42% | 82.61% |
+
+The test example selected for review produced all 13 annotated labels, including RFSDP and LFSDP. Two native axial slices cover all 13 predicted structures between them. The example's Volume Dice was 75.63% across the annotated classes and 26.44% for bilateral FSDP. The review deck and the color and label metadata for the Slicer overlays were prepared from the verified native CT and segmentation exports.
+
+The existing [Joint17 evaluator](../scripts/evaluate_sam_joint17_cohort.py) records patient and class results separately for test and train. On DGX, the evaluation outputs are under `outputs/private/joint17_cohort_v1/`. On the local review workstation, source bundles go under `outputs/private/imports/` and Slicer exports under `outputs/private/`.
+
 ## 9 December: broader encoder and prior-gate capacity flow implemented
 
 The user authorized proceeding toward improved FSDP learning. Added a separate one-command capacity flow from the prior flow's selected best checkpoint, preserving its old code/hash contracts and all existing data/checkpoints. It first measures that actual checkpoint on full53train/10val with the same native final17-map scoring, then freezes train-only per-side hard sampling. Matched probes compare last2encoder blocks, last4, an identity-initialized side-specific SAM-prior gate with last2, and the full image encoder. Mask decoder/CNN train in all modes; prompt encoder remains frozen. Loss, context coefficient0.25and sampling stay matched. Shared probe LRsSAM2e-6/CNN2e-5, new two-scalar gate LR1e-3,18epoch caps, patience9/eval1/every3/final; eligible winner can continue24epochs with fresh half-LR optimizer. Selection retains the source unless FSDP gains>0.1ppwith <=2ppother-structure decline. No80%claim is made.
