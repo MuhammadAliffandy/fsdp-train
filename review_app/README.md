@@ -1,0 +1,78 @@
+# Joint17 CT review
+
+A Streamlit viewer for clinician review of the assisted Joint17 test run. The case list reads all 20 patients and their structure scores. Cases with CT and masks on the server can also be reviewed with linked axial, coronal, and sagittal slices or rotatable 3D surfaces.
+
+## Start locally
+
+From the repository root, use an environment with the packages in `review_app/requirements.txt`.
+
+```bash
+python -m pip install -r review_app/requirements.txt
+cd review_app
+python -m streamlit run streamlit_app.py
+```
+
+Open `http://127.0.0.1:8501`. The viewer uses the standard DGX test output if it exists. If a single imported Joint17 test bundle is available, the viewer can open it locally. Use `JOINT17_DATA_DIR` to choose among multiple exports.
+
+## Run the viewer on DGX
+
+Use the original Joint17 checkpoint to create predictions on DGX with `scripts/evaluate_sam_joint17_cohort.py`. The viewer opens the saved output of that same run. Visiting the website does not start GPU inference.
+
+The current 20-patient run already lives in `outputs/private/joint17_cohort_v1/test` on DGX. Once the `review_app/` folder is copied to the DGX checkout, run the following from the repository root in a Python environment with the viewer dependencies:
+
+```bash
+cd ~/raid/Clara/fsdp-train
+python -m pip install -r review_app/requirements.txt
+bash review_app/run_dgx.sh
+```
+
+The launcher checks for complete CT, reference, and prediction exports for all 20 patients and confirms that they use the selected checkpoint from `runs/sam_fsdp_flow_v1/summary.json`. Use `JOINT17_DATA_DIR` and `JOINT17_FLOW_SUMMARY` together if reviewing a different completed run.
+
+For an authorized user connecting from a Mac with DGX access, the following forwards local port 8502 to the DGX viewer. Keep the terminal session open and visit `http://127.0.0.1:8502`. For clinicians who do not have DGX accounts, have the team provide its approved authenticated access to the viewer.
+
+```bash
+ssh -N -L 127.0.0.1:8502:127.0.0.1:8501 your-user@your-dgx-host
+```
+
+## Enable images for the entire test set
+
+On DGX the standard directory is `outputs/private/joint17_cohort_v1/test/`. You can use that directory directly when running the app on DGX or package the entire test directory and transfer it through the existing private Drive workflow. For a Mac copy, run on DGX:
+
+```bash
+cd ~/raid/Clara/fsdp-train
+run=outputs/private/joint17_cohort_v1
+archive="$run/Joint17_20_Test_Patients.tar.gz"
+tar -czf "$archive" -C "$run" test &&
+rclone copyto "$archive" clara_drive:Joint17_20_Test_Patients.tar.gz --progress
+```
+
+Download the archive from the same Drive in Chrome, extract it locally, then set `JOINT17_DATA_DIR` to the extracted `test/` folder. The app expects:
+
+```text
+test/
+  summary.json
+  patients.csv
+  case_classes.csv
+  <original_ct_id>/
+    <original_ct_id>_CT.nii.gz
+    <original_ct_id>_GT.nii.gz
+    <original_ct_id>_Joint17_Prediction.nii.gz
+```
+
+To open a different copy, set `JOINT17_DATA_DIR` to the directory containing those files before starting Streamlit:
+
+```bash
+JOINT17_DATA_DIR="/absolute/path/to/test" python -m streamlit run streamlit_app.py
+```
+
+The app binds to localhost. For access from another machine, use the team's authenticated private access path. A reviewer ID labels review records and does not grant access.
+
+## Appearance
+
+Use the top-right menu to select System, Light, or Dark. System follows your device preference.
+
+## Record decisions
+
+Enter a reviewer ID, choose a case and inspect the matching CT, reference, and prediction. Choose a review target (whole case or a structure), record **Acceptable**, **Needs revision**, or **Unable to assess**, and save. Use **Case list** to export your decisions. Decisions are stored in `outputs/private/joint17_reviews.sqlite3`, keyed by checkpoint, reviewer, patient, and structure. Set `JOINT17_REVIEW_DB` to use a different database path.
+
+The scores describe a GT-assisted benchmark with five GT-derived corrective points per annotated structure. The app displays the doctor’s decision separately from Dice.

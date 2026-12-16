@@ -1,0 +1,66 @@
+[data-testid="stMainBlockContainer"] {
+  padding-top: 3.15rem;
+  padding-bottom: 3rem;
+}
+[data-testid="stSidebarContent"] [data-testid="stSidebarUserContent"] {
+  padding-top: 1.15rem;
+}
+.st-key-workspace_header h1 {
+  font-size: clamp(1.65rem, 3vw, 2.35rem);
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+}
+.st-key-workspace_header p {
+  margin-bottom: 0;
+}
+.st-key-workspace_header [data-testid="stVerticalBlock"] {
+  gap: .18rem;
+}
+.st-key-case_summary,
+.st-key-cohort_summary {
+  border-left: 3px solid var(--st-primary-color, #096B63);
+}
+.st-key-slice_toolbar [data-testid="stVerticalBlock"] {
+  gap: .5rem;
+}
+.st-key-image_comparison [data-testid="stImage"] img {
+  border-radius: .35rem;
+}
+.st-key-image_comparison [data-testid="stVerticalBlock"] {
+  gap: .35rem;
+}
+@media (max-width: 680px) {
+  [data-testid="stMainBlockContainer"] {
+    padding-inline: 1rem;
+    padding-top: 3.05rem;
+  }
+  .st-key-case_summary [data-testid="stHorizontalBlock"],
+  .st-key-cohort_summary [data-testid="stHorizontalBlock"] {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .6rem;
+  }
+  .st-key-case_summary [data-testid="stColumn"],
+  .st-key-cohort_summary [data-testid="stColumn"] {
+    width: auto !important;
+    min-width: 0;
+  }
+  .st-key-case_summary [data-testid="stMetricLabel"] p,
+  .st-key-cohort_summary [data-testid="stMetricLabel"] p {
+    white-space: normal;
+    font-size: .75rem;
+    line-height: 1.25;
+  }
+  .st-key-case_summary [data-testid="stMetricValue"] > div,
+  .st-key-cohort_summary [data-testid="stMetricValue"] > div {
+    font-size: 1.15rem;
+  }
+  .st-key-image_comparison [data-testid="stHorizontalBlock"] {
+    flex-direction: column;
+    gap: 1rem;
+  }
+  .st-key-image_comparison [data-testid="stColumn"] {
+    width: 100% !important;
+    flex: 1 1 100% !important;
+  }
+}
