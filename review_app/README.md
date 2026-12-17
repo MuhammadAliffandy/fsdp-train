@@ -34,6 +34,38 @@ For an authorized user connecting from a Mac with DGX access, the following forw
 ssh -N -L 127.0.0.1:8502:127.0.0.1:8501 your-user@your-dgx-host
 ```
 
+## Share the DGX viewer with ngrok
+
+Use this option with CT data cleared for public release.
+Install the ngrok agent on DGX and copy the assigned HTTPS endpoint URL from
+the ngrok dashboard. Register the agent's authtoken once on DGX:
+
+```bash
+read -rs -p 'ngrok authtoken: ' joint17_token
+printf '\n'
+ngrok config add-authtoken "$joint17_token"
+unset joint17_token
+```
+
+In the environment with the viewer dependencies installed, run:
+
+```bash
+cd ~/raid/Clara/fsdp-train
+JOINT17_NGROK_URL='https://your-assigned-domain.ngrok-free.app' \
+bash review_app/run_ngrok.sh
+```
+
+Replace the example URL. Anyone with the link can open the website without
+signing in. The public viewer uses numbered cases and disables saved reviews.
+It still displays the CT images and real 3D predictions. The launcher checks the 20-patient export through
+`run_dgx.sh`, waits for the local Streamlit health check, and then starts the
+tunnel using `ngrok-policy.yml`. Keep the session running, for example in a
+DGX `tmux` session. Press Ctrl+C to stop the viewer and tunnel.
+
+Before sharing, open the HTTPS link in a private browser window and check that
+both the CT slices and the 3D prediction view load without signing in. Keep the
+authtoken on DGX. Use the private viewer above when recording clinician reviews.
+
 ## Enable images for the entire test set
 
 On DGX the standard directory is `outputs/private/joint17_cohort_v1/test/`. You can use that directory directly when running the app on DGX or package the entire test directory and transfer it through the existing private Drive workflow. For a Mac copy, run on DGX:

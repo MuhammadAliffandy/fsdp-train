@@ -27,6 +27,7 @@ default_root = (DEFAULT_DGX if DEFAULT_DGX.is_dir() or len(local_exports) != 1
                 else local_exports[0])
 ROOT = Path(os.getenv("JOINT17_DATA_DIR", str(default_root))).expanduser().resolve()
 DB = Path(os.getenv("JOINT17_REVIEW_DB", str(PROJECT / "outputs/private/joint17_reviews.sqlite3")))
+PUBLIC_VIEW = os.getenv("JOINT17_PUBLIC_VIEW") == "1"
 MEASURES = ("volume_dice", "surface_dice_0_5mm", "surface_dice_1mm")
 MEASURE_NAMES = ("Volume overlap", "Boundary match (0.5 mm)", "Boundary match (1 mm)")
 
@@ -44,8 +45,8 @@ def set_slice(key, value):
     st.session_state[key] = value
 
 
-def open_case(case_id):
-    st.session_state["case-id"] = case_id
+def open_case(case_name):
+    st.session_state["case-id"] = case_name
     st.session_state["review-page"] = "Review case"
 
 
@@ -141,6 +142,11 @@ checkpoint = summary["checkpoint_sha256"]
 availability = {case_id: all(path.is_file() for path in volume_paths(ROOT, case_id))
                 for case_id in patients["original_ct_id"]}
 available_count = sum(availability.values())
+case_names = {
+    case: f"Case {position:02d}" if PUBLIC_VIEW else case
+    for position, case in enumerate(availability, start=1)
+}
+case_ids = {name: case for case, name in case_names.items()}
 first_case = next((case for case, ready in reversed(list(availability.items())) if ready),
                   next(iter(availability)))
 with st.sidebar:
@@ -148,16 +154,21 @@ with st.sidebar:
     page = st.segmented_control("Workspace", ("Review case", "Case list"),
                                 default="Review case", required=True, key="review-page",
                                 label_visibility="collapsed", width="stretch")
-    case_id = st.selectbox("Patient ID", list(availability), index=list(availability).index(first_case),
-                           format_func=lambda case: f"{case} · images ready" if availability[case]
-                           else f"{case} · results only", key="case-id")
+    case_name = st.selectbox("Case" if PUBLIC_VIEW else "Patient ID", list(case_ids),
+                             index=list(availability).index(first_case), key="case-id",
+                             format_func=lambda name: f"{name} · "
+                             f"{'images ready' if availability[case_ids[name]] else 'results only'}")
     st.caption(f"Images ready for {available_count} of {len(patients)} cases")
     st.divider()
-    reviewer = st.text_input("Reviewer ID", placeholder="Enter your initials or code",
-                             max_chars=40, key="reviewer").strip()
+    if not PUBLIC_VIEW:
+        reviewer = st.text_input("Reviewer ID", placeholder="Enter your initials or code",
+                                 max_chars=40, key="reviewer").strip()
     st.caption("Choose Light or Dark from the top-right menu.")
 
-reviews = get_reviews(DB, checkpoint, reviewer) if reviewer else get_reviews(DB, checkpoint, "")
+if not PUBLIC_VIEW:
+    reviews = get_reviews(DB, checkpoint, reviewer)
+case_id = case_ids[case_name]
+case_column = "Case" if PUBLIC_VIEW else "Patient ID"
 if page == "Case list":
     st.header("All patients")
     with st.container(border=True, key="cohort_summary"):
@@ -165,26 +176,28 @@ if page == "Case list":
         cols[0].metric("Test cases", len(patients))
         cols[1].metric("FSDP overlap (both sides)", percent(summary["metrics"]["fsdp_bilateral"]["volume_dice"]))
         cols[2].metric("Other structures overlap", percent(summary["metrics"]["non_fsdp"]["volume_dice"]))
-    decisions = reviews[reviews["target"] == 0].set_index("case_id")["decision"].to_dict()
     table = pd.DataFrame({
-        "Patient ID": patients["original_ct_id"],
+        case_column: patients["original_ct_id"].map(case_names),
         "Structures in prediction": patients["predicted_structures"],
         "Annotated structures": patients["gt_structures"],
         "Volume overlap": patients["all_labels_volume_dice"] * 100,
         "FSDP overlap (both sides)": patients["fsdp_bilateral_volume_dice"] * 100,
         "Images": patients["original_ct_id"].map(lambda case: "Ready" if availability[case] else "Results only"),
-        "Review": patients["original_ct_id"].map(decisions).fillna("Pending"),
     })
+    if not PUBLIC_VIEW:
+        decisions = reviews[reviews["target"] == 0].set_index("case_id")["decision"].to_dict()
+        table["Review"] = patients["original_ct_id"].map(decisions).fillna("Pending")
     percent_columns = {"Volume overlap": st.column_config.NumberColumn(format="%.1f%%"),
                        "FSDP overlap (both sides)": st.column_config.NumberColumn(format="%.1f%%")}
     selection = st.dataframe(table, column_config=percent_columns, height=590,
                              width="stretch", hide_index=True, on_select="rerun",
                              selection_mode="single-row", key="cohort-table")
     if selection.selection.rows:
-        chosen = table.iloc[selection.selection.rows[0]]["Patient ID"]
-        st.button(f"Open case {chosen}", on_click=open_case, args=(chosen,),
+        chosen = table.iloc[selection.selection.rows[0]][case_column]
+        st.button(f"Open {chosen}" if PUBLIC_VIEW else f"Open case {chosen}",
+                  on_click=open_case, args=(chosen,),
                   type="primary", icon=":material/arrow_forward:")
-    if reviewer and not reviews.empty:
+    if not PUBLIC_VIEW and reviewer and not reviews.empty:
         names = classes.drop_duplicates("label").set_index("label")["name"].to_dict()
         export = reviews.assign(reviewer=reviewer, checkpoint_sha256=checkpoint,
                                 structure=reviews["target"].map({0: "Whole case", **names}))
@@ -197,7 +210,7 @@ patient = patients.loc[patients["original_ct_id"] == case_id].iloc[0]
 rows = classes.loc[classes["original_ct_id"] == case_id].sort_values("label").set_index("label")
 names = rows["name"].to_dict()
 labels = tuple(int(label) for label in rows.index)
-st.header(f"Patient {case_id}")
+st.header(case_name if PUBLIC_VIEW else f"Patient {case_id}")
 with st.container(border=True, key="case_summary"):
     cols = st.columns(3, gap="medium")
     cols[0].metric("Structures predicted", f"{patient['predicted_structures']} / {patient['gt_structures']}",
@@ -208,9 +221,10 @@ with st.container(border=True, key="case_summary"):
 metric_data = rows[list(MEASURES)].mul(100).set_axis(MEASURE_NAMES, axis=1)
 metric_data.insert(0, "Structure", rows["name"])
 metric_data["Prediction"] = rows["predicted_voxels"].map(lambda n: "Present" if n else "Empty")
-metric_data["Review"] = metric_data.index.map(
-    reviews.loc[reviews["case_id"] == case_id].set_index("target")["decision"].to_dict()
-).fillna("Pending")
+if not PUBLIC_VIEW:
+    metric_data["Review"] = metric_data.index.map(
+        reviews.loc[reviews["case_id"] == case_id].set_index("target")["decision"].to_dict()
+    ).fillna("Pending")
 
 def structure_table(data):
     st.dataframe(data, width="stretch", hide_index=True, column_config={
@@ -241,7 +255,7 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
     focus = st.selectbox("Structure", (0, -1, *labels), format_func=lambda label:
                           "All annotated structures" if label == 0 else
                           "FSDP (RFSDP and LFSDP)" if label == -1 else names[label],
-                          key=f"focus-{case_id}")
+                          key=f"focus-{case_name}")
     view = st.segmented_control("View", ("CT slices", "3D view", "Structure results"),
                                 default="CT slices", required=True, key="case-view")
 shown = (labels if focus == 0 else tuple(label for label in labels if label in (1, 9))
@@ -261,7 +275,7 @@ else:
         axis = PLANES[plane]
         count = volumes.ct.shape[axis]
         initial = best_slice(paths, volume_stamps, axis, shown)
-        slider_key = f"slice-{case_id}-{axis}-{focus}"
+        slider_key = f"slice-{case_name}-{axis}-{focus}"
         with st.container(horizontal=True, vertical_alignment="center"):
             index = st.slider("Slice", 1, count, value=initial+1, key=slider_key,
                               width="stretch") - 1 if count > 1 else 0
@@ -280,9 +294,10 @@ else:
     elif view == "3D view":
         source = st.segmented_control("Show in 3D", ("Prediction", "Reference"),
                                       default="Prediction", required=True)
-        render_surfaces(paths, volume_stamps, source, shown, names, case_id)
+        render_surfaces(paths, volume_stamps, source, shown, names, case_name)
     else:
         structure_table(metric_data.loc[list(shown)])
 
-st.divider()
-review_form(reviews, reviewer, checkpoint, case_id, labels, names, focus if focus > 0 else 0)
+if not PUBLIC_VIEW:
+    st.divider()
+    review_form(reviews, reviewer, checkpoint, case_id, labels, names, focus if focus > 0 else 0)

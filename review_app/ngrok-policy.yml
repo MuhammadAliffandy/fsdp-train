@@ -1,0 +1,7 @@
+on_http_response:
+  - actions:
+      - type: add-headers
+        config:
+          headers:
+            cache-control: "no-store"
+            x-robots-tag: "noindex, noarchive"
