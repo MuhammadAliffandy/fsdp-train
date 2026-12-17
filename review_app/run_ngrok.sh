@@ -2,11 +2,43 @@
 set -euo pipefail
 
 app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-: "${JOINT17_NGROK_URL:?Set JOINT17_NGROK_URL to your HTTPS endpoint from ngrok.}"
-port="${JOINT17_PORT:-8501}"
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fsdp-train"
+config="$config_dir/ngrok.yml"
 
-if ! command -v ngrok >/dev/null || ! command -v curl >/dev/null; then
-    echo "Install ngrok and curl on DGX before running this launcher." >&2
+if ! command -v ngrok >/dev/null; then
+    echo "Install ngrok on DGX before running this launcher." >&2
+    exit 1
+fi
+
+umask 077
+# Use the project file even if the login shell has a token for another project.
+unset NGROK_AUTHTOKEN
+if [[ "${1:-}" == "--setup" ]]; then
+    if ! IFS= read -rsp 'Joint17 ngrok authtoken: ' joint17_token || [[ -z "$joint17_token" ]]; then
+        printf '\nNo authtoken entered.\n' >&2
+        exit 1
+    fi
+    printf '\n'
+    mkdir -p "$config_dir"
+    if [[ ! -e "$config" ]]; then
+        install -m 600 "$app_dir/ngrok-agent.yml" "$config"
+    fi
+    chmod 600 "$config"
+    ngrok config add-authtoken "$joint17_token" --config "$config"
+    unset joint17_token
+    ngrok config check --config "$config"
+    exit
+fi
+
+if [[ ! -f "$config" ]]; then
+    echo "Project config missing: $config. Run bash review_app/run_ngrok.sh --setup first." >&2
+    exit 1
+fi
+: "${JOINT17_NGROK_URL:?Set JOINT17_NGROK_URL to your HTTPS endpoint from ngrok.}"
+port="${JOINT17_PORT:-18501}"
+
+if ! command -v curl >/dev/null; then
+    echo "Install curl on DGX before running this launcher." >&2
     exit 1
 fi
 if [[ ! "$JOINT17_NGROK_URL" =~ ^https://[a-z0-9]+([.-][a-z0-9]+)+$ ]]; then
@@ -18,7 +50,6 @@ if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port < 1024 || port > 65535 )); th
     exit 1
 fi
 
-umask 077
 viewer_pid=
 tunnel_pid=
 cleanup() {
@@ -46,11 +77,11 @@ with socket.socket() as listener:
         sys.exit(f"Cannot use local port {port}: {exc}. Set JOINT17_PORT to a free port.")
 PY
 
-ngrok config check
+ngrok config check --config "$config"
 export STREAMLIT_BROWSER_SERVER_ADDRESS="${JOINT17_NGROK_URL#https://}"
 export STREAMLIT_BROWSER_SERVER_PORT=443
 # The Streamlit process only needs the public hostname.
-env -u NGROK_AUTHTOKEN JOINT17_PUBLIC_VIEW=1 JOINT17_PORT="$port" bash "$app_dir/run_dgx.sh" &
+JOINT17_PUBLIC_VIEW=1 JOINT17_PORT="$port" bash "$app_dir/run_dgx.sh" &
 viewer_pid=$!
 upstream="http://127.0.0.1:$port"
 for ((attempt = 0; attempt < 60; attempt++)); do
@@ -68,7 +99,7 @@ if (( attempt == 60 )); then
     exit 1
 fi
 
-ngrok http "$upstream" --url "$JOINT17_NGROK_URL" \
+ngrok http "$upstream" --config "$config" --url "$JOINT17_NGROK_URL" \
     --traffic-policy-file "$app_dir/ngrok-policy.yml" --inspect=false --log stdout &
 tunnel_pid=$!
 echo "Requested endpoint: $JOINT17_NGROK_URL. Keep this session running (Ctrl+C stops it)."

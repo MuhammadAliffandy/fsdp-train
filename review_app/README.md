@@ -38,14 +38,20 @@ ssh -N -L 127.0.0.1:8502:127.0.0.1:8501 your-user@your-dgx-host
 
 Use this option with CT data cleared for public release.
 Install the ngrok agent on DGX and copy the assigned HTTPS endpoint URL from
-the ngrok dashboard. Register the agent's authtoken once on DGX:
+the ngrok dashboard. Register the Joint17 authtoken once on DGX:
 
 ```bash
-read -rs -p 'ngrok authtoken: ' joint17_token
-printf '\n'
-ngrok config add-authtoken "$joint17_token"
-unset joint17_token
+cd ~/raid/Clara/fsdp-train
+bash review_app/run_ngrok.sh --setup
 ```
+
+The setup creates `${XDG_CONFIG_HOME:-$HOME/.config}/fsdp-train/ngrok.yml`
+from the repository's `ngrok-agent.yml` template. The token stays in that
+DGX-only file. Both config validation and launch use this file explicitly.
+The inspector is disabled so this agent can run alongside other ngrok
+projects. The public viewer uses local port `18501` by default. Set
+`JOINT17_PORT` to a free port if needed. Use an ngrok endpoint URL assigned
+to this project that is available for the tunnel.
 
 In the environment with the viewer dependencies installed, run:
 
