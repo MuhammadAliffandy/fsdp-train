@@ -2,6 +2,12 @@
 
 A Streamlit viewer for clinician review of the assisted Joint17 test run. The case list reads all 20 patients and their structure scores. Cases with CT and masks on the server can also be reviewed with linked axial, coronal, and sagittal slices or rotatable 3D surfaces.
 
+In **3D view**, choose **Prediction** or **Reference**. **CT slice** adds
+an adjustable plane from the original scan in the same 3D coordinates.
+**3D CT context** shows a translucent high-density surface computed
+from the original scan around the selected structures. **Off** shows the
+segmentation alone. These are display options for the saved test volumes.
+
 ## Start locally
 
 From the repository root, use an environment with the packages in `review_app/requirements.txt`.
@@ -68,8 +74,37 @@ Replace the example URL. Anyone with the link can open the website without
 signing in. The public viewer uses numbered cases and disables saved reviews.
 It still displays the CT images and real 3D predictions. The launcher checks the 20-patient export through
 `run_dgx.sh`, waits for the local Streamlit health check, and then starts the
-tunnel using `ngrok-policy.yml`. Keep the session running, for example in a
-DGX `tmux` session. Press Ctrl+C to stop the viewer and tunnel.
+tunnel using `ngrok-policy.yml`. Press Ctrl+C to stop a foreground run.
+
+### Keep the viewer running after SSH disconnects
+
+Stop the current foreground launcher with Ctrl+C before starting in the
+background. From the DGX repository root with `fsdp-med3d` active, set
+`JOINT17_NGROK_URL` as above and run:
+
+```bash
+mkdir -p logs/joint17_viewer
+nohup env JOINT17_NGROK_URL="$JOINT17_NGROK_URL" bash review_app/run_ngrok.sh \
+  </dev/null >>logs/joint17_viewer/nohup.log 2>&1 &
+joint17_viewer_pid=$!
+printf '%s\n' "$joint17_viewer_pid" > logs/joint17_viewer/nohup.pid
+tail -n 40 -F logs/joint17_viewer/nohup.log
+```
+
+Confirm the tunnel is online and the URL loads before disconnecting.
+Ctrl+C while following the log stops `tail` only. To stop the background
+viewer, check that the saved PID still belongs to this launcher before
+sending SIGTERM:
+
+```bash
+joint17_viewer_pid=$(cat logs/joint17_viewer/nohup.pid)
+ps -p "$joint17_viewer_pid" -o pid,etime,args
+# After confirming the displayed command is review_app/run_ngrok.sh:
+kill -TERM "$joint17_viewer_pid"
+```
+
+This keeps the processes running across SSH disconnects. After a DGX
+reboot, start the launcher again.
 
 Before sharing, open the HTTPS link in a private browser window and check that
 both the CT slices and the 3D prediction view load without signing in. Keep the

@@ -120,7 +120,6 @@ def surfaces(paths: tuple[Path, ...], stamps: tuple[int, ...], source: str,
 
     volume = load_volumes(paths, stamps)
     masks = volume.prediction if source == "Prediction" else volume.gt
-    direction = np.array(volume.direction).reshape(3, 3)
     meshes = []
     for label in labels:
         indices = np.nonzero(masks == label)
@@ -131,7 +130,57 @@ def surfaces(paths: tuple[Path, ...], stamps: tuple[int, ...], source: str,
         box = tuple(slice(left, right) for left, right in zip(low, high))
         mask = np.pad(masks[box] == label, 1)
         vertices, faces, _, _ = marching_cubes(mask.astype(np.uint8), .5)
-        xyz = (vertices + low - 1)[:, ::-1] * np.asarray(volume.spacing)
-        points = xyz @ direction.T + np.asarray(volume.origin)
-        meshes.append((label, points, faces))
+        meshes.append((label, physical_points(volume, vertices + low - 1), faces))
     return meshes
+
+
+def physical_points(volume: Volumes, indices: np.ndarray) -> np.ndarray:
+    """Transform z/y/x array coordinates to the same LPS millimetres as the masks."""
+    xyz = indices[..., ::-1] * np.asarray(volume.spacing)
+    direction = np.asarray(volume.direction).reshape(3, 3)
+    return np.einsum("...j,ij->...i", xyz, direction) + np.asarray(volume.origin)
+
+
+@st.cache_data(max_entries=40, ttl=1800, show_spinner=False)
+def ct_context_box(paths, stamps, labels):
+    volume = load_volumes(paths, stamps)
+    marked = np.isin(volume.gt, labels) | np.isin(volume.prediction, labels)
+    margin = np.ceil(25 / np.asarray(volume.spacing)[::-1]).astype(int)
+    ranges = []
+    for axis, length in enumerate(marked.shape):
+        active = np.flatnonzero(marked.any(axis=tuple(dim for dim in range(3) if dim != axis)))
+        ranges.append((max(0, int(active[0]) - margin[axis]),
+                       min(length, int(active[-1]) + margin[axis] + 1)) if active.size else (0, length))
+    return tuple(ranges)
+
+
+def ct_slice_in_3d(volume, axis, index, box):
+    dimensions = [dim for dim in range(3) if dim != axis]
+    axes = [np.linspace(box[dim][0], box[dim][1] - 1,
+                        min(144, box[dim][1] - box[dim][0]), dtype=int)
+            for dim in dimensions]
+    rows, cols = np.meshgrid(*axes, indexing="ij")
+    grid = [rows, cols]
+    grid.insert(axis, np.full_like(rows, index))
+    points = physical_points(volume, np.stack(grid, axis=-1)).astype(np.float32)
+    return points, volume.ct[tuple(grid)].astype(np.float32)
+
+
+@st.cache_data(max_entries=12, ttl=1800, show_spinner="Building CT anatomy…")
+def ct_density_surface(paths, stamps, box):
+    """Preview a high-density isosurface sampled from the original CT."""
+    from skimage.measure import marching_cubes
+
+    volume = load_volumes(paths, stamps)
+    starts = np.array([start for start, _ in box])
+    steps = np.array([max(1, int(np.ceil((stop - start) / 112))) for start, stop in box])
+    slices = tuple(slice(start, stop, step) for (start, stop), step in zip(box, steps))
+    ct = volume.ct[slices].astype(np.float32)
+    level = 400
+    if min(ct.shape) < 2 or not ct.min() < level < ct.max():
+        return None
+    try:
+        vertices, faces, _, _ = marching_cubes(ct, level, allow_degenerate=False)
+    except RuntimeError:
+        return None
+    return physical_points(volume, vertices * steps + starts).astype(np.float32), faces

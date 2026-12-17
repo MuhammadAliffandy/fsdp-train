@@ -8,7 +8,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from imaging import COLORS, PLANES, WINDOWS, load_volumes, select_slice, slice_panels, surfaces
+from imaging import (COLORS, PLANES, WINDOWS, ct_context_box, ct_density_surface,
+                     ct_slice_in_3d, load_volumes, select_slice, slice_panels, surfaces)
 from review_data import DECISIONS, get_reviews, load_cohort, save_review, volume_paths
 
 
@@ -61,7 +62,7 @@ def render_legend(labels, names):
     st.html(f'<div aria-label="Structure colors">{"".join(swatches)}</div>')
 
 
-def render_surfaces(paths, stamps, source, labels, names, case_id):
+def render_surfaces(paths, stamps, source, labels, names, case_id, context):
     figure = go.Figure()
     for label, points, faces in surfaces(paths, stamps, source, labels):
         x, y, z = points.T
@@ -73,9 +74,13 @@ def render_surfaces(paths, stamps, source, labels, names, case_id):
         ))
     if not figure.data:
         st.info("No outline is available for this structure in the selected 3D view.")
-        return
+        if context is None:
+            return
+    if context is not None:
+        figure.add_trace(context)
     figure.update_layout(
         height=475, margin=dict(l=0, r=0, b=0, t=0), paper_bgcolor="rgba(0,0,0,0)",
+        uirevision=f"{case_id}-{labels}",
         scene=dict(aspectmode="data", bgcolor="#17262D",
                    xaxis=dict(title="Left (mm)", visible=False),
                    yaxis=dict(title="Posterior (mm)", visible=False),
@@ -292,9 +297,41 @@ else:
                 column.image(image, width="stretch")
             render_legend(shown, names)
     elif view == "3D view":
-        source = st.segmented_control("Show in 3D", ("Prediction", "Reference"),
-                                      default="Prediction", required=True)
-        render_surfaces(paths, volume_stamps, source, shown, names, case_name)
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            source = st.segmented_control("Show in 3D", ("Prediction", "Reference"),
+                                          default="Prediction", required=True)
+            background = st.segmented_control("CT context", ("CT slice", "3D CT context", "Off"),
+                                              default="CT slice", required=True)
+        context = None
+        if background != "Off":
+            box = ct_context_box(paths, volume_stamps, shown)
+        if background == "CT slice":
+            with st.container(horizontal=True, vertical_alignment="bottom"):
+                plane = st.segmented_control("CT plane", tuple(PLANES), default="Axial", required=True,
+                                             key="3d-ct-plane")
+                axis = PLANES[plane]
+                count = volumes.ct.shape[axis]
+                initial = best_slice(paths, volume_stamps, axis, shown)
+                index = st.slider("CT slice", 1, count, value=initial + 1,
+                                  key=f"3d-ct-slice-{case_name}-{axis}-{focus}") - 1 if count > 1 else 0
+            points, ct = ct_slice_in_3d(volumes, axis, index, box)
+            x, y, z = points.transpose(2, 0, 1)
+            context = go.Surface(x=x, y=y, z=z, surfacecolor=ct, cmin=-450, cmax=1950,
+                                 colorscale="Gray", opacity=.65, showscale=False, showlegend=True,
+                                 name=f"{plane} CT · slice {index + 1}", hoverinfo="skip",
+                                 lighting=dict(ambient=1, diffuse=0, specular=0))
+        if background == "3D CT context":
+            mesh = ct_density_surface(paths, volume_stamps, box)
+            if mesh is None:
+                st.info("No high-density CT surface is available in this area.")
+            else:
+                points, faces = mesh
+                x, y, z = points.T
+                i, j, k = faces.T
+                context = go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color="#BEC9CD", opacity=.22,
+                                    name="High-density CT", showlegend=True, hoverinfo="skip")
+                st.caption("Translucent surface from the original CT around the selected anatomy.")
+        render_surfaces(paths, volume_stamps, source, shown, names, case_name, context)
     else:
         structure_table(metric_data.loc[list(shown)])
 
