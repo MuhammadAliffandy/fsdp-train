@@ -45,6 +45,9 @@ cd ~/raid/Clara/fsdp-train
 bash review_app/run_ngrok.sh --setup
 ```
 
+The token is visible while you paste it so you can check it before pressing
+Enter. Keep that terminal out of screenshots and screen shares.
+
 The setup creates `${XDG_CONFIG_HOME:-$HOME/.config}/fsdp-train/ngrok.yml`
 from the repository's `ngrok-agent.yml` template. The token stays in that
 DGX-only file. Both config validation and launch use this file explicitly.

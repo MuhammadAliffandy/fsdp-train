@@ -14,11 +14,10 @@ umask 077
 # Use the project file even if the login shell has a token for another project.
 unset NGROK_AUTHTOKEN
 if [[ "${1:-}" == "--setup" ]]; then
-    if ! IFS= read -rsp 'Joint17 ngrok authtoken: ' joint17_token || [[ -z "$joint17_token" ]]; then
+    if ! IFS= read -rp 'Joint17 ngrok authtoken: ' joint17_token || [[ -z "$joint17_token" ]]; then
         printf '\nNo authtoken entered.\n' >&2
         exit 1
     fi
-    printf '\n'
     mkdir -p "$config_dir"
     if [[ ! -e "$config" ]]; then
         install -m 600 "$app_dir/ngrok-agent.yml" "$config"
