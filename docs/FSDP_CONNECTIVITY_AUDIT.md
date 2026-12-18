@@ -37,4 +37,23 @@ native validation exports. The output folder must be new. It contains:
 Review both the added true/false voxels and the score changes. A bridge
 can look continuous in 3D and still follow the wrong anatomy. Model
 weights, original predictions, viewer data, and test files are untouched.
-DGX validation metrics are pending.
+
+## DGX validation result
+
+The operator reported a completed run on ten validation patients with
+the fixed 2 mm endpoint distance. The run read no test images and made
+zero optimizer updates.
+
+| Bilateral FSDP | Before | After | Change (percentage points) |
+| --- | ---: | ---: | ---: |
+| Volume Dice | 45.996% | 45.981% | −0.016 |
+| Surface Dice at 0.5 mm | 75.806% | 75.837% | +0.031 |
+| Surface Dice at 1 mm | 86.074% | 86.160% | +0.086 |
+
+Six cases received additions. Five of the 30 added voxels matched the
+reference, while 25 were outside it. RFSDP accounted for 1 true and 3
+false additions. LFSDP accounted for 4 true and 22 false additions.
+The original prediction remains the default in the viewer. The viewer's
+optional experimental mode shows the proposed bridges for visual review.
+The before/after overlays remain available for inspecting individual
+bridges, including `val_10`, which added ten false-positive voxels.

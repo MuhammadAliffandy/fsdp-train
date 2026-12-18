@@ -8,6 +8,13 @@ an adjustable plane from the original scan in the same 3D coordinates.
 from the original scan around the selected structures. **Off** shows the
 segmentation alone. These are display options for the saved test volumes.
 
+Choose **Gap repair (experimental)** to see proposed short FSDP bridges in
+amber over the saved prediction. The preview applies the 2 mm geometric
+rule from the validation audit to the selected case on demand. Use
+**Prediction** and **Reference** to compare, and choose **FSDP (RFSDP and
+LFSDP)** to focus the scene. The displayed evaluation scores describe
+the original saved prediction.
+
 ## Start locally
 
 From the repository root, use an environment with the packages in `review_app/requirements.txt`.

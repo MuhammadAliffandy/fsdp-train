@@ -9,7 +9,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from imaging import (COLORS, PLANES, WINDOWS, ct_context_box, ct_density_surface,
-                     ct_slice_in_3d, load_volumes, select_slice, slice_panels, surfaces)
+                     ct_slice_in_3d, gap_repair_surfaces, load_volumes, select_slice,
+                     slice_panels, surfaces)
 from review_data import DECISIONS, get_reviews, load_cohort, save_review, volume_paths
 
 
@@ -31,6 +32,7 @@ DB = Path(os.getenv("JOINT17_REVIEW_DB", str(PROJECT / "outputs/private/joint17_
 PUBLIC_VIEW = os.getenv("JOINT17_PUBLIC_VIEW") == "1"
 MEASURES = ("volume_dice", "surface_dice_0_5mm", "surface_dice_1mm")
 MEASURE_NAMES = ("Volume overlap", "Boundary match (0.5 mm)", "Boundary match (1 mm)")
+GAP_REPAIR = "Gap repair (experimental)"
 
 
 def percent(value):
@@ -64,7 +66,8 @@ def render_legend(labels, names):
 
 def render_surfaces(paths, stamps, source, labels, names, case_id, context):
     figure = go.Figure()
-    for label, points, faces in surfaces(paths, stamps, source, labels):
+    base_source = "Prediction" if source == GAP_REPAIR else source
+    for label, points, faces in surfaces(paths, stamps, base_source, labels):
         x, y, z = points.T
         i, j, k = faces.T
         figure.add_trace(go.Mesh3d(
@@ -72,6 +75,26 @@ def render_surfaces(paths, stamps, source, labels, names, case_id, context):
             hovertemplate=f"{escape(names[label])}<extra></extra>", showlegend=True,
             lighting=dict(ambient=.55, diffuse=.75, specular=.12),
         ))
+    if source == GAP_REPAIR:
+        st.caption("Amber shows proposed FSDP bridges. Scores shown above refer to the original prediction.")
+        if 1 in labels or 9 in labels:
+            repairs = gap_repair_surfaces(paths, stamps)
+            count = 0
+            for label, (voxels, points, faces) in repairs.items():
+                if label not in labels:
+                    continue
+                count += voxels
+                x, y, z = points.T
+                i, j, k = faces.T
+                name = f"{names[label]} proposed bridge"
+                figure.add_trace(go.Mesh3d(
+                    x=x, y=y, z=z, i=i, j=j, k=k, name=name, color="#FFB02E",
+                    showlegend=True, hovertemplate=f"{escape(name)}<extra></extra>",
+                ))
+            if not count:
+                st.info("No short gaps were filled for the selected FSDP structures.")
+        else:
+            st.info("Select an FSDP structure to see proposed bridges.")
     if not figure.data:
         st.info("No outline is available for this structure in the selected 3D view.")
         if context is None:
@@ -88,7 +111,7 @@ def render_surfaces(paths, stamps, source, labels, names, case_id, context):
                    camera=dict(eye=dict(x=.1, y=-2.1, z=.55))),
         legend=dict(title="Structures", font=dict(size=13)),
     )
-    st.plotly_chart(figure, width="stretch", key=f"mesh-{case_id}-{source}",
+    st.plotly_chart(figure, width="stretch", key=f"mesh-{case_id}",
                     config={"displaylogo": False, "scrollZoom": True})
     st.caption("Drag to rotate, scroll to zoom, and select a structure in the legend to hide or show it.")
 
@@ -298,7 +321,7 @@ else:
             render_legend(shown, names)
     elif view == "3D view":
         with st.container(horizontal=True, vertical_alignment="bottom"):
-            source = st.segmented_control("Show in 3D", ("Prediction", "Reference"),
+            source = st.segmented_control("Show in 3D", ("Prediction", GAP_REPAIR, "Reference"),
                                           default="Prediction", required=True)
             background = st.segmented_control("CT context", ("CT slice", "3D CT context", "Off"),
                                               default="CT slice", required=True)

@@ -8,6 +8,8 @@ from PIL import Image, ImageDraw, ImageFont
 import SimpleITK as sitk
 import streamlit as st
 
+from fsdp_connectivity import FSDP, repair
+
 
 PLANES = {"Axial": 0, "Coronal": 1, "Sagittal": 2}
 WINDOWS = {"Wide CT": (-1200, 1200), "Soft tissue": (-160, 240), "Bone": (-450, 1950)}
@@ -116,22 +118,47 @@ def slice_panels(volumes: Volumes, axis: int, index: int, labels: tuple[int, ...
 def surfaces(paths: tuple[Path, ...], stamps: tuple[int, ...], source: str,
              labels: tuple[int, ...]):
     """Use physical millimetres and include boundary voxels when building meshes."""
-    from skimage.measure import marching_cubes
-
     volume = load_volumes(paths, stamps)
     masks = volume.prediction if source == "Prediction" else volume.gt
     meshes = []
     for label in labels:
-        indices = np.nonzero(masks == label)
-        if not len(indices[0]):
-            continue
-        low = np.array([index.min() for index in indices])
-        high = [index.max() + 1 for index in indices]
-        box = tuple(slice(left, right) for left, right in zip(low, high))
-        mask = np.pad(masks[box] == label, 1)
-        vertices, faces, _, _ = marching_cubes(mask.astype(np.uint8), .5)
-        meshes.append((label, physical_points(volume, vertices + low - 1), faces))
+        mesh = mask_mesh(volume, masks == label)
+        if mesh is not None:
+            meshes.append((label, *mesh))
     return meshes
+
+
+def mask_mesh(volume, mask):
+    from skimage.measure import marching_cubes
+
+    indices = np.nonzero(mask)
+    if not indices[0].size:
+        return None
+    low = np.array([index.min() for index in indices])
+    high = [index.max() + 1 for index in indices]
+    box = tuple(slice(left, right) for left, right in zip(low, high))
+    vertices, faces, _, _ = marching_cubes(np.pad(mask[box], 1).astype(np.uint8), .5)
+    return physical_points(volume, vertices + low - 1), faces
+
+
+@st.cache_data(max_entries=20, ttl=1800, show_spinner="Checking FSDP gaps…")
+def gap_repair_surfaces(paths, stamps):
+    """Run the audited rule in original XYZ order, then orient the additions for display."""
+    volume = load_volumes(paths, stamps)
+    image = sitk.ReadImage(str(paths[2]))
+    original = sitk.GetArrayFromImage(image).transpose(2, 1, 0)
+    repaired = repair(original, image.GetSpacing())
+    added = np.where(original == 0, repaired, 0).astype(np.uint8)
+    overlay = sitk.GetImageFromArray(added.transpose(2, 1, 0))
+    overlay.CopyInformation(image)
+    display_mask = sitk.GetArrayFromImage(sitk.DICOMOrient(overlay, "LPS"))
+    result = {}
+    for side in FSDP:
+        mask = display_mask == side
+        mesh = mask_mesh(volume, mask)
+        if mesh is not None:
+            result[side] = (int(mask.sum()), *mesh)
+    return result
 
 
 def physical_points(volume: Volumes, indices: np.ndarray) -> np.ndarray:

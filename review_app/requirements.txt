@@ -5,3 +5,4 @@ SimpleITK>=2.4,<3
 Pillow>=10.1,<13
 plotly>=5.24,<7
 scikit-image>=0.24,<1
+scipy>=1.11,<2
