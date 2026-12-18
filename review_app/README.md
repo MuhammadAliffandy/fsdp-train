@@ -2,11 +2,12 @@
 
 A Streamlit viewer for clinician review of the assisted Joint17 test run. The case list reads all 20 patients and their structure scores. Cases with CT and masks on the server can also be reviewed with linked axial, coronal, and sagittal slices or rotatable 3D surfaces.
 
-In **3D view**, choose **Prediction** or **Reference**. **CT slice** adds
-an adjustable plane from the original scan in the same 3D coordinates.
-**3D CT context** shows a translucent high-density surface computed
-from the original scan around the selected structures. **Off** shows the
-segmentation alone. These are display options for the saved test volumes.
+In **3D view**, **3D CT** starts with a rotatable bone surface from the
+entire acquired CT field, including the region around the nose. Adjust
+**CT opacity** to see the segmentation through the surface. The CT mesh
+uses a reduced-resolution, fixed-density preview for browser performance.
+Choose **CT slice** for an adjustable plane from the same CT or **Off**
+to see the segmentation by itself.
 
 Choose **Gap repair (experimental)** to see proposed short FSDP bridges in
 amber over the saved prediction. The preview applies the 2 mm geometric

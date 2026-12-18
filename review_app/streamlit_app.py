@@ -323,12 +323,11 @@ else:
         with st.container(horizontal=True, vertical_alignment="bottom"):
             source = st.segmented_control("Show in 3D", ("Prediction", GAP_REPAIR, "Reference"),
                                           default="Prediction", required=True)
-            background = st.segmented_control("CT context", ("CT slice", "3D CT context", "Off"),
-                                              default="CT slice", required=True)
+            background = st.segmented_control("CT context", ("3D CT", "CT slice", "Off"),
+                                              default="3D CT", required=True)
         context = None
-        if background != "Off":
-            box = ct_context_box(paths, volume_stamps, shown)
         if background == "CT slice":
+            box = ct_context_box(paths, volume_stamps, shown)
             with st.container(horizontal=True, vertical_alignment="bottom"):
                 plane = st.segmented_control("CT plane", tuple(PLANES), default="Axial", required=True,
                                              key="3d-ct-plane")
@@ -343,17 +342,18 @@ else:
                                  colorscale="Gray", opacity=.65, showscale=False, showlegend=True,
                                  name=f"{plane} CT · slice {index + 1}", hoverinfo="skip",
                                  lighting=dict(ambient=1, diffuse=0, specular=0))
-        if background == "3D CT context":
-            mesh = ct_density_surface(paths, volume_stamps, box)
+        elif background == "3D CT":
+            mesh = ct_density_surface(paths, volume_stamps)
             if mesh is None:
-                st.info("No high-density CT surface is available in this area.")
+                st.info("A 3D bone preview is unavailable for this scan. Choose CT slice to see the original image.")
             else:
                 points, faces = mesh
                 x, y, z = points.T
                 i, j, k = faces.T
-                context = go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color="#BEC9CD", opacity=.22,
-                                    name="High-density CT", showlegend=True, hoverinfo="skip")
-                st.caption("Translucent surface from the original CT around the selected anatomy.")
+                opacity = st.slider("CT opacity", min_value=.10, max_value=.80, value=.25, step=.05)
+                context = go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color="#BEC9CD", opacity=opacity,
+                                    name="CT bone surface", showlegend=True, hoverinfo="skip")
+                st.caption("Bone surface preview from the original scan, within the area captured by CT.")
         render_surfaces(paths, volume_stamps, source, shown, names, case_name, context)
     else:
         structure_table(metric_data.loc[list(shown)])

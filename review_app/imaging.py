@@ -194,20 +194,32 @@ def ct_slice_in_3d(volume, axis, index, box):
 
 
 @st.cache_data(max_entries=12, ttl=1800, show_spinner="Building CT anatomy…")
-def ct_density_surface(paths, stamps, box):
-    """Preview a high-density isosurface sampled from the original CT."""
+def ct_density_surface(paths, stamps):
+    """Build a display mesh across the acquired CT field of view."""
     from skimage.measure import marching_cubes
+    from scipy.ndimage import gaussian_filter
 
     volume = load_volumes(paths, stamps)
-    starts = np.array([start for start, _ in box])
-    steps = np.array([max(1, int(np.ceil((stop - start) / 112))) for start, stop in box])
-    slices = tuple(slice(start, stop, step) for (start, stop), step in zip(box, steps))
-    ct = volume.ct[slices].astype(np.float32)
+    if min(volume.ct.shape) < 2:
+        return None
+    axes = [np.linspace(0, length - 1, min(length, 225), dtype=int) for length in volume.ct.shape]
+    ct = volume.ct[np.ix_(*axes)].astype(np.float32)
+    ct = gaussian_filter(np.maximum(ct, -1024), sigma=.5)
     level = 400
-    if min(ct.shape) < 2 or not ct.min() < level < ct.max():
+    if not ct.min() < level < ct.max():
         return None
-    try:
-        vertices, faces, _, _ = marching_cubes(ct, level, allow_degenerate=False)
-    except RuntimeError:
+    # Reduce rendering cost for noisy scans and keep the CT browsable over the tunnel.
+    for step in (2, 3, 4, 6):
+        try:
+            vertices, faces, _, _ = marching_cubes(ct, level, step_size=step, allow_degenerate=False)
+        except (RuntimeError, ValueError):
+            continue
+        if len(faces) <= 180_000:
+            break
+    else:
         return None
-    return physical_points(volume, vertices * steps + starts).astype(np.float32), faces
+    native = np.column_stack([
+        np.interp(vertices[:, index], np.arange(len(axis)), axis)
+        for index, axis in enumerate(axes)
+    ])
+    return physical_points(volume, native).astype(np.float32), faces
