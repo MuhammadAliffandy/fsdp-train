@@ -12,7 +12,9 @@ import SimpleITK as sitk
 
 
 MODELS = ("unet3d", "nnunet3d", "mednext", "swin_unetr")
-FIELDS = ("volume_dice", "surface_dice_0_5mm", "surface_dice_1mm")
+BASELINE_FIELDS = ("volume_dice", "surface_dice_0_5mm", "surface_dice_1mm")
+FIELDS = (*BASELINE_FIELDS, "voxel_accuracy", "precision", "recall", "specificity", "iou", "hd95_mm")
+COUNT_FIELDS = ("scored_masks", "empty_predictions", "hd95_evaluable_masks")
 GROUPS = ("fsdp_bilateral", "non_fsdp", "all_labels")
 FSDP = (1, 9)
 ASSISTED = "joint17_assisted"
@@ -62,22 +64,43 @@ def read_mask(path, reference=None):
     return image, array.transpose(2, 1, 0), tuple(int(label) for label in labels if label)
 
 
+def aggregate(rows):
+    result = {}
+    for field in FIELDS:
+        defined = [row[field] for row in rows if row[field] is not None]
+        result[field] = float(np.mean(defined)) if defined else None
+    for field in COUNT_FIELDS:
+        result[field] = sum(row[field] for row in rows)
+    return result
+
+
 def compare_masks(truth, prediction, spacing, labels, surface_function):
     def score(gt, pred):
         gt_indices, pred_indices = np.flatnonzero(gt), np.flatnonzero(pred)
+        positives, predicted_positives = int(gt_indices.size), int(pred_indices.size)
         tp = int((gt & pred).sum())
+        fp, fn = predicted_positives - tp, positives - tp
+        tn = gt.size - tp - fp - fn
         surface = surface_function(pred_indices, gt_indices, truth.shape, spacing)
-        return {"volume_dice": 2 * tp / (gt_indices.size + pred_indices.size),
-                **{field: surface[field] for field in FIELDS[1:]}}
+        return dict(
+            volume_dice=2 * tp / (positives + predicted_positives),
+            surface_dice_0_5mm=surface["surface_dice_0_5mm"], surface_dice_1mm=surface["surface_dice_1mm"],
+            voxel_accuracy=(tp + tn) / gt.size, precision=tp / predicted_positives if predicted_positives else 0.,
+            recall=tp / positives, specificity=tn / (tn + fp) if tn + fp else None,
+            iou=tp / (tp + fp + fn), hd95_mm=surface["hd95_mm"],
+            scored_masks=1, empty_predictions=int(predicted_positives == 0),
+            hd95_evaluable_masks=int(surface["hd95_mm"] is not None), tp=tp, fp=fp, fn=fn, tn=tn,
+        )
 
     by_label = {label: score(truth == label, prediction == label) for label in labels}
     fsdp = np.isin(truth, FSDP)
-    groups = {"fsdp_bilateral": score(fsdp, np.isin(prediction, FSDP)) if fsdp.any() else None}
+    groups = {}
     for group, rows in (
+        ("fsdp_bilateral", [score(fsdp, np.isin(prediction, FSDP))] if fsdp.any() else []),
         ("non_fsdp", [row for label, row in by_label.items() if label not in FSDP]),
         ("all_labels", list(by_label.values())),
     ):
-        groups[group] = {field: float(np.mean([row[field] for row in rows])) for field in FIELDS} if rows else None
+        groups[group] = aggregate(rows) if rows else None
     return groups, by_label
 
 
@@ -139,9 +162,9 @@ def evaluate(test_root, predictions_root, output, surface_function):
             rows = [row for row in patient_rows if row["model"] == model and row["group"] == group]
             if not rows:
                 raise ValueError(f"No evaluable cases for {model}/{group}")
-            average = {field: float(np.mean([row[field] for row in rows])) for field in FIELDS}
+            average = aggregate(rows)
             if model == ASSISTED and any(not np.isclose(average[field], benchmark["metrics"][group][field], atol=1e-6, rtol=0)
-                                         for field in FIELDS):
+                                         for field in BASELINE_FIELDS):
                 raise ValueError(f"Assisted reference metrics do not reproduce in {group}")
             model_rows.append(dict(model=model, protocol=rows[0]["protocol"], group=group,
                                    patients=len(rows), **average))

@@ -33,6 +33,12 @@ for the four new multiclass baselines need the DGX cohort.
   patients. Record predictions of labels without reference voxels
   separately. Their absence in the annotation alone does not establish
   whether an anatomical structure is absent.
+- Report voxel accuracy, precision, recall, specificity, IoU, and HD95
+  in millimetres with the same grouping. Accuracy covers the full native
+  grid, so background can dominate it. Dice is the foreground F1 score.
+  An empty prediction for a present structure receives zero overlap,
+  precision, and recall. HD95 stays blank for empty predictions, and
+  the report counts empty and HD95-evaluable masks.
 
 | Comparator | Intended implementation |
 | --- | --- |
@@ -90,6 +96,12 @@ and compatible checkpoints are reused. The latest child exit and
 available memory cgroup counters are recorded in
 `outputs/private/joint17_baselines/nnunet_latest.process_exit.json`.
 
+When the nohup log is quiet, check the newest `training_log_*.txt` under
+`nnUNet_results/Dataset917_Joint17/nnUNetTrainer_100epochs__nnUNetPlans__3d_fullres/fold_0/`
+within the run root. The native log shows epoch progress independently
+of terminal output buffering. Check the child PID and GPU activity before
+restarting a quiet job.
+
 When all four training jobs finish, launch test inference and scoring.
 The test phase stages only the saved test CTs for inference. It then
 passes predictions to the scorer, which reads GT separately.
@@ -132,3 +144,8 @@ and label IDs, and the reference metric values. It writes
 `comparison.csv`, `per_patient.csv`, `per_structure.csv`, and
 `summary.json` in a new private output folder. The four new model scores
 are pending training and DGX inference.
+
+`per_structure.csv` includes voxel counts for true positives, false
+positives, false negatives, and true negatives. HD95 averages include only
+defined values. Rescore saved masks into a new output folder to expand
+an earlier report without running inference again.
