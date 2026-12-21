@@ -120,9 +120,11 @@ def surfaces(paths: tuple[Path, ...], stamps: tuple[int, ...], source: str,
     """Use physical millimetres and include boundary voxels when building meshes."""
     volume = load_volumes(paths, stamps)
     masks = volume.prediction if source == "Prediction" else volume.gt
+    repaired = (gap_repair_surfaces(paths, stamps)
+                if source == "Prediction" and any(label in FSDP for label in labels) else {})
     meshes = []
     for label in labels:
-        mesh = mask_mesh(volume, masks == label)
+        mesh = repaired[label] if label in repaired else mask_mesh(volume, masks == label)
         if mesh is not None:
             meshes.append((label, *mesh))
     return meshes
@@ -143,22 +145,18 @@ def mask_mesh(volume, mask):
 
 @st.cache_data(max_entries=20, ttl=1800, show_spinner="Checking FSDP gaps…")
 def gap_repair_surfaces(paths, stamps):
-    """Run the audited rule in original XYZ order, then orient the additions for display."""
+    """Mesh repaired FSDP sides in the same registered space as the CT."""
     volume = load_volumes(paths, stamps)
     image = sitk.ReadImage(str(paths[2]))
     original = sitk.GetArrayFromImage(image).transpose(2, 1, 0)
     repaired = repair(original, image.GetSpacing())
-    added = np.where(original == 0, repaired, 0).astype(np.uint8)
-    overlay = sitk.GetImageFromArray(added.transpose(2, 1, 0))
+    changed = set(np.unique(repaired[repaired != original]))
+    if not changed:
+        return {}
+    overlay = sitk.GetImageFromArray(repaired.transpose(2, 1, 0))
     overlay.CopyInformation(image)
     display_mask = sitk.GetArrayFromImage(sitk.DICOMOrient(overlay, "LPS"))
-    result = {}
-    for side in FSDP:
-        mask = display_mask == side
-        mesh = mask_mesh(volume, mask)
-        if mesh is not None:
-            result[side] = (int(mask.sum()), *mesh)
-    return result
+    return {side: mask_mesh(volume, display_mask == side) for side in FSDP if side in changed}
 
 
 def physical_points(volume: Volumes, indices: np.ndarray) -> np.ndarray:
@@ -166,31 +164,6 @@ def physical_points(volume: Volumes, indices: np.ndarray) -> np.ndarray:
     xyz = indices[..., ::-1] * np.asarray(volume.spacing)
     direction = np.asarray(volume.direction).reshape(3, 3)
     return np.einsum("...j,ij->...i", xyz, direction) + np.asarray(volume.origin)
-
-
-@st.cache_data(max_entries=40, ttl=1800, show_spinner=False)
-def ct_context_box(paths, stamps, labels):
-    volume = load_volumes(paths, stamps)
-    marked = np.isin(volume.gt, labels) | np.isin(volume.prediction, labels)
-    margin = np.ceil(25 / np.asarray(volume.spacing)[::-1]).astype(int)
-    ranges = []
-    for axis, length in enumerate(marked.shape):
-        active = np.flatnonzero(marked.any(axis=tuple(dim for dim in range(3) if dim != axis)))
-        ranges.append((max(0, int(active[0]) - margin[axis]),
-                       min(length, int(active[-1]) + margin[axis] + 1)) if active.size else (0, length))
-    return tuple(ranges)
-
-
-def ct_slice_in_3d(volume, axis, index, box):
-    dimensions = [dim for dim in range(3) if dim != axis]
-    axes = [np.linspace(box[dim][0], box[dim][1] - 1,
-                        min(144, box[dim][1] - box[dim][0]), dtype=int)
-            for dim in dimensions]
-    rows, cols = np.meshgrid(*axes, indexing="ij")
-    grid = [rows, cols]
-    grid.insert(axis, np.full_like(rows, index))
-    points = physical_points(volume, np.stack(grid, axis=-1)).astype(np.float32)
-    return points, volume.ct[tuple(grid)].astype(np.float32)
 
 
 @st.cache_data(max_entries=12, ttl=1800, show_spinner="Building CT anatomy…")

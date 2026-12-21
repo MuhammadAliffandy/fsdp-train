@@ -8,9 +8,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from imaging import (COLORS, PLANES, WINDOWS, ct_context_box, ct_density_surface,
-                     ct_slice_in_3d, gap_repair_surfaces, load_volumes, select_slice,
-                     slice_panels, surfaces)
+from imaging import (COLORS, PLANES, WINDOWS, ct_density_surface, load_volumes,
+                     select_slice, slice_panels, surfaces)
 from review_data import DECISIONS, get_reviews, load_cohort, save_review, volume_paths
 
 
@@ -32,7 +31,6 @@ DB = Path(os.getenv("JOINT17_REVIEW_DB", str(PROJECT / "outputs/private/joint17_
 PUBLIC_VIEW = os.getenv("JOINT17_PUBLIC_VIEW") == "1"
 MEASURES = ("volume_dice", "surface_dice_0_5mm", "surface_dice_1mm")
 MEASURE_NAMES = ("Volume overlap", "Boundary match (0.5 mm)", "Boundary match (1 mm)")
-GAP_REPAIR = "Gap repair (experimental)"
 
 
 def percent(value):
@@ -66,8 +64,7 @@ def render_legend(labels, names):
 
 def render_surfaces(paths, stamps, source, labels, names, case_id, context):
     figure = go.Figure()
-    base_source = "Prediction" if source == GAP_REPAIR else source
-    for label, points, faces in surfaces(paths, stamps, base_source, labels):
+    for label, points, faces in surfaces(paths, stamps, source, labels):
         x, y, z = points.T
         i, j, k = faces.T
         figure.add_trace(go.Mesh3d(
@@ -75,26 +72,8 @@ def render_surfaces(paths, stamps, source, labels, names, case_id, context):
             hovertemplate=f"{escape(names[label])}<extra></extra>", showlegend=True,
             lighting=dict(ambient=.55, diffuse=.75, specular=.12),
         ))
-    if source == GAP_REPAIR:
-        st.caption("Amber shows proposed FSDP bridges. Scores shown above refer to the original prediction.")
-        if 1 in labels or 9 in labels:
-            repairs = gap_repair_surfaces(paths, stamps)
-            count = 0
-            for label, (voxels, points, faces) in repairs.items():
-                if label not in labels:
-                    continue
-                count += voxels
-                x, y, z = points.T
-                i, j, k = faces.T
-                name = f"{names[label]} proposed bridge"
-                figure.add_trace(go.Mesh3d(
-                    x=x, y=y, z=z, i=i, j=j, k=k, name=name, color="#FFB02E",
-                    showlegend=True, hovertemplate=f"{escape(name)}<extra></extra>",
-                ))
-            if not count:
-                st.info("No short gaps were filled for the selected FSDP structures.")
-        else:
-            st.info("Select an FSDP structure to see proposed bridges.")
+    if source == "Prediction" and (1 in labels or 9 in labels):
+        st.caption("The 3D preview applies experimental FSDP gap repair. Scores use the original model masks.")
     if not figure.data:
         st.info("No outline is available for this structure in the selected 3D view.")
         if context is None:
@@ -321,31 +300,15 @@ else:
             render_legend(shown, names)
     elif view == "3D view":
         with st.container(horizontal=True, vertical_alignment="bottom"):
-            source = st.segmented_control("Show in 3D", ("Prediction", GAP_REPAIR, "Reference"),
+            source = st.segmented_control("Show in 3D", ("Prediction", "Reference"),
                                           default="Prediction", required=True)
-            background = st.segmented_control("CT context", ("3D CT", "CT slice", "Off"),
+            background = st.segmented_control("CT context", ("3D CT", "Off"),
                                               default="3D CT", required=True)
         context = None
-        if background == "CT slice":
-            box = ct_context_box(paths, volume_stamps, shown)
-            with st.container(horizontal=True, vertical_alignment="bottom"):
-                plane = st.segmented_control("CT plane", tuple(PLANES), default="Axial", required=True,
-                                             key="3d-ct-plane")
-                axis = PLANES[plane]
-                count = volumes.ct.shape[axis]
-                initial = best_slice(paths, volume_stamps, axis, shown)
-                index = st.slider("CT slice", 1, count, value=initial + 1,
-                                  key=f"3d-ct-slice-{case_name}-{axis}-{focus}") - 1 if count > 1 else 0
-            points, ct = ct_slice_in_3d(volumes, axis, index, box)
-            x, y, z = points.transpose(2, 0, 1)
-            context = go.Surface(x=x, y=y, z=z, surfacecolor=ct, cmin=-450, cmax=1950,
-                                 colorscale="Gray", opacity=.65, showscale=False, showlegend=True,
-                                 name=f"{plane} CT · slice {index + 1}", hoverinfo="skip",
-                                 lighting=dict(ambient=1, diffuse=0, specular=0))
-        elif background == "3D CT":
+        if background == "3D CT":
             mesh = ct_density_surface(paths, volume_stamps)
             if mesh is None:
-                st.info("A 3D bone preview is unavailable for this scan. Choose CT slice to see the original image.")
+                st.info("A 3D bone preview is unavailable for this scan. Open CT slices to see the original image.")
             else:
                 points, faces = mesh
                 x, y, z = points.T

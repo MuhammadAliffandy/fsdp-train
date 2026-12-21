@@ -6,15 +6,14 @@ In **3D view**, **3D CT** starts with a rotatable bone surface from the
 entire acquired CT field, including the region around the nose. Adjust
 **CT opacity** to see the segmentation through the surface. The CT mesh
 uses a reduced-resolution, fixed-density preview for browser performance.
-Choose **CT slice** for an adjustable plane from the same CT or **Off**
-to see the segmentation by itself.
+Choose **Off** to see the segmentation by itself. The dedicated
+**CT slices** view contains the original 2D comparisons.
 
-Choose **Gap repair (experimental)** to see proposed short FSDP bridges in
-amber over the saved prediction. The preview applies the 2 mm geometric
-rule from the validation audit to the selected case on demand. Use
-**Prediction** and **Reference** to compare, and choose **FSDP (RFSDP and
-LFSDP)** to focus the scene. The displayed evaluation scores describe
-the original saved prediction.
+In 3D, **Prediction** includes proposed short FSDP bridges using the 2 mm
+geometric rule from the validation audit. Bridges are part of the FSDP
+meshes. Use **Reference** to compare and choose **FSDP (RFSDP and LFSDP)**
+to focus the scene. The displayed evaluation scores describe the original
+saved predictions.
 
 ## Start locally
 

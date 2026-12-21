@@ -53,7 +53,7 @@ zero optimizer updates.
 Six cases received additions. Five of the 30 added voxels matched the
 reference, while 25 were outside it. RFSDP accounted for 1 true and 3
 false additions. LFSDP accounted for 4 true and 22 false additions.
-The original prediction remains the default in the viewer. The viewer's
-optional experimental mode shows the proposed bridges for visual review.
+The viewer includes proposed bridges in the 3D Prediction view for
+visual review. The original masks remain the scoring source.
 The before/after overlays remain available for inspecting individual
 bridges, including `val_10`, which added ten false-positive voxels.
