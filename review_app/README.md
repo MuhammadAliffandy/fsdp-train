@@ -8,6 +8,8 @@ entire acquired CT field, including the region around the nose. Adjust
 uses a reduced-resolution, fixed-density preview for browser performance.
 Choose **Off** to see the segmentation by itself. The dedicated
 **CT slices** view contains the original 2D comparisons.
+Use **Zoom** there to magnify all three aligned panels together.
+**Reset zoom** returns to the starting view.
 
 In 3D, **Prediction** includes proposed short FSDP bridges using the 2 mm
 geometric rule from the validation audit. Bridges are part of the FSDP

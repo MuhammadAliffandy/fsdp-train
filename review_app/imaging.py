@@ -63,21 +63,31 @@ def select_slice(volumes: Volumes, axis: int, labels: tuple[int, ...]) -> int:
 
 
 def slice_panels(volumes: Volumes, axis: int, index: int, labels: tuple[int, ...],
-                 window: tuple[int, int], opacity: float, focus: bool, outline: bool):
+                 window: tuple[int, int], opacity: float, focus: bool, outline: bool,
+                 zoom: int = 100):
     ct, gt, pred = (np.take(array, index, axis=axis)
                     for array in (volumes.ct, volumes.gt, volumes.prediction))
     gt, pred = (np.where(np.isin(mask, labels), mask, 0).astype(np.uint8)
                 for mask in (gt, pred))
     y_mm, x_mm = np.delete(volumes.spacing[::-1], axis)
     overlay = (gt > 0) | (pred > 0)
+    crop = (slice(0, ct.shape[0]), slice(0, ct.shape[1]))
     if focus and overlay.any():
         y, x = np.where(overlay)
         mx, my = np.ceil(10 / np.array([x_mm, y_mm])).astype(int)
         # Preserve some context around small structures.
         mx = max(mx, (int(75 / x_mm) - int(np.ptp(x))) // 2)
         my = max(my, (int(75 / y_mm) - int(np.ptp(y))) // 2)
-        crop = np.s_[max(0, y.min()-my):y.max()+my+1, max(0, x.min()-mx):x.max()+mx+1]
-        ct, gt, pred = ct[crop], gt[crop], pred[crop]
+        crop = np.s_[max(0, y.min()-my):min(ct.shape[0], y.max()+my+1),
+                     max(0, x.min()-mx):min(ct.shape[1], x.max()+mx+1)]
+    if zoom != 100:
+        scaled = []
+        for bounds in crop:
+            width = max(1, round((bounds.stop - bounds.start) * 100 / zoom))
+            start = bounds.start + (bounds.stop - bounds.start - width) // 2
+            scaled.append(slice(start, start + width))
+        crop = tuple(scaled)
+    ct, gt, pred = ct[crop], gt[crop], pred[crop]
     lower, upper = window
     gray = np.clip((ct.astype(np.float32) - lower) / (upper - lower), 0, 1) * 255
     render = np.repeat(gray[..., None], 3, axis=-1)

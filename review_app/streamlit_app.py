@@ -288,8 +288,14 @@ else:
                               width="stretch") - 1 if count > 1 else 0
             st.button("Most structures", icon=":material/my_location:",
                       on_click=set_slice, args=(slider_key, initial+1), disabled=count < 2)
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            zoom = st.slider("Zoom", 100, 400, step=5, format="%d%%",
+                             key="ct-zoom", width="stretch")
+            st.button("Reset zoom", icon=":material/zoom_out_map:", on_click=set_slice,
+                      args=("ct-zoom", 100), disabled=zoom == 100)
         # The widget uses 1-based numbering.
-        images, present = slice_panels(volumes, axis, index, shown, WINDOWS[preset], opacity, crop, outline)
+        images, present = slice_panels(volumes, axis, index, shown, WINDOWS[preset],
+                                       opacity, crop, outline, zoom)
         with st.container(border=True, key="image_comparison"):
             st.caption(f"{plane} slice {index+1} of {count} · "
                        f"{len(present)} selected structures visible in the prediction")
