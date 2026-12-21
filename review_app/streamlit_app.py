@@ -28,6 +28,7 @@ default_root = (DEFAULT_DGX if DEFAULT_DGX.is_dir() or len(local_exports) != 1
                 else local_exports[0])
 ROOT = Path(os.getenv("JOINT17_DATA_DIR", str(default_root))).expanduser().resolve()
 DB = Path(os.getenv("JOINT17_REVIEW_DB", str(PROJECT / "outputs/private/joint17_reviews.sqlite3")))
+EDIT_ROOT = Path(os.getenv("JOINT17_EDIT_DIR", str(PROJECT / "outputs/private/joint17_mask_drafts")))
 PUBLIC_VIEW = os.getenv("JOINT17_PUBLIC_VIEW") == "1"
 MEASURES = ("volume_dice", "surface_dice_0_5mm", "surface_dice_1mm")
 MEASURE_NAMES = ("Volume overlap", "Boundary match (0.5 mm)", "Boundary match (1 mm)")
@@ -264,11 +265,19 @@ with st.container(horizontal=True, vertical_alignment="bottom"):
                           "All annotated structures" if label == 0 else
                           "FSDP (RFSDP and LFSDP)" if label == -1 else names[label],
                           key=f"focus-{case_name}")
-    view = st.segmented_control("View", ("CT slices", "3D view", "Structure results"),
+    options = ("CT slices", "3D view", "Structure results")
+    if not PUBLIC_VIEW:
+        options = (*options, "Edit masks")
+    view = st.segmented_control("View", options,
                                 default="CT slices", required=True, key="case-view")
 shown = (labels if focus == 0 else tuple(label for label in labels if label in (1, 9))
          if focus == -1 else (focus,))
-if not shown:
+if view == "Edit masks" and not PUBLIC_VIEW:
+    from mask_editor import edit_case
+
+    names_all = classes.drop_duplicates("label").set_index("label")["name"].to_dict()
+    edit_case(volumes, paths[2], volume_stamps[2], case_id, checkpoint, names_all, reviewer, EDIT_ROOT)
+elif not shown:
     st.info("No FSDP structure is marked in the reference for this patient.")
 else:
     if view == "CT slices":
@@ -328,6 +337,6 @@ else:
     else:
         structure_table(metric_data.loc[list(shown)])
 
-if not PUBLIC_VIEW:
+if not PUBLIC_VIEW and view != "Edit masks":
     st.divider()
     review_form(reviews, reviewer, checkpoint, case_id, labels, names, focus if focus > 0 else 0)

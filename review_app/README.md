@@ -152,6 +152,21 @@ JOINT17_DATA_DIR="/absolute/path/to/test" python -m streamlit run streamlit_app.
 
 The app binds to localhost. For access from another machine, use the team's authenticated private access path. A reviewer ID labels review records and does not grant access.
 
+## Correct segmentation masks
+
+From the private viewer, open a case and choose **Edit masks**. It starts
+from the saved model mask. Choose a structure and paint or erase using
+the **2D disk** brush on a CT slice. **3D sphere** applies a spherical
+change across slices. Position it on the CT slice and check the 3D brush
+preview before applying it. **Undo stroke** restores the previous change.
+
+Enter a reviewer ID to save a draft or download the latest saved mask.
+Each draft has a native-grid NIfTI and provenance JSON under
+`outputs/private/joint17_mask_drafts/`, or the directory in
+`JOINT17_EDIT_DIR`. The original masks and benchmark scores stay intact.
+The public ngrok viewer remains read-only. Drafts from the current test
+cohort must stay outside training for the current benchmark.
+
 ## Appearance
 
 Use the top-right menu to select System, Light, or Dark. System follows your device preference.
