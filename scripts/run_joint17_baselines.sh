@@ -62,8 +62,18 @@ if [[ "$phase" == train ]]; then
     fi
     if [[ ! -f "$nnunet_run/checkpoint_final.pth" ]]; then
         resume=()
-        if [[ -f "$nnunet_run/checkpoint_latest.pth" ]]; then resume+=(--c); fi
-        nnUNetv2_train 917 3d_fullres 0 -tr "$trainer" "${resume[@]}"
+        if [[ -f "$nnunet_run/checkpoint_latest.pth" || -f "$nnunet_run/checkpoint_best.pth" ]]; then
+            resume+=(--c)
+        fi
+        attempt="nnunet_train_$(date -u +%Y%m%dT%H%M%SZ)_$$"
+        ln -sfn "$attempt.process_exit.json" "$root/nnunet_latest.process_exit.json"
+        export nnUNet_compile="${nnUNet_compile:-false}"
+        export nnUNet_n_proc_DA="${nnUNet_n_proc_DA:-0}"
+        echo "Starting nnU-Net: nnUNet_compile=$nnUNet_compile, nnUNet_n_proc_DA=$nnUNet_n_proc_DA"
+        OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-2}" \
+            python -u scripts/watch_sam_parts_test_process.py \
+                --record-prefix "$root/$attempt" -- \
+                nnUNetv2_train 917 3d_fullres 0 -tr "$trainer" "${resume[@]}" 9>&-
     fi
     for model in "${models[@]}"; do
         python -u scripts/train_joint17_baseline.py train --root "$root" --model "$model" --epochs "$epochs"

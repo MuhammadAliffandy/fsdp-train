@@ -83,6 +83,13 @@ training command on the same run root and epoch budget to continue from
 checkpoints. Use `bash scripts/run_joint17_baselines.sh prepare` to stage
 the 53 training and 10 validation volumes without a GPU.
 
+If startup previously stopped after the data loader started, rerun the
+same command. The launcher defaults to `nnUNet_compile=false` and
+`nnUNet_n_proc_DA=0` to reduce startup overhead. Existing preprocessing
+and compatible checkpoints are reused. The latest child exit and
+available memory cgroup counters are recorded in
+`outputs/private/joint17_baselines/nnunet_latest.process_exit.json`.
+
 When all four training jobs finish, launch test inference and scoring.
 The test phase stages only the saved test CTs for inference. It then
 passes predictions to the scorer, which reads GT separately.
