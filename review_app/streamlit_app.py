@@ -213,17 +213,18 @@ if page == "Case list":
                            icon=":material/download:")
     st.stop()
 
-patient = patients.loc[patients["original_ct_id"] == case_id].iloc[0]
 rows = classes.loc[classes["original_ct_id"] == case_id].sort_values("label").set_index("label")
 names = rows["name"].to_dict()
 labels = tuple(int(label) for label in rows.index)
 st.header(case_name if PUBLIC_VIEW else f"Patient {case_id}")
-with st.container(border=True, key="case_summary"):
-    cols = st.columns(3, gap="medium")
-    cols[0].metric("Structures predicted", f"{patient['predicted_structures']} / {patient['gt_structures']}",
-                   help="Outlines shown in the prediction compared with structures marked in the reference.")
-    cols[1].metric("Volume overlap", percent(patient["all_labels_volume_dice"]))
-    cols[2].metric("FSDP overlap (both sides)", percent(patient["fsdp_bilateral_volume_dice"]))
+if not PUBLIC_VIEW:
+    patient = patients.loc[patients["original_ct_id"] == case_id].iloc[0]
+    with st.container(border=True, key="case_summary"):
+        cols = st.columns(3, gap="medium")
+        cols[0].metric("Structures predicted", f"{patient['predicted_structures']} / {patient['gt_structures']}",
+                       help="Outlines shown in the prediction compared with structures marked in the reference.")
+        cols[1].metric("Volume overlap", percent(patient["all_labels_volume_dice"]))
+        cols[2].metric("FSDP overlap (both sides)", percent(patient["fsdp_bilateral_volume_dice"]))
 
 metric_data = rows[list(MEASURES)].mul(100).set_axis(MEASURE_NAMES, axis=1)
 metric_data.insert(0, "Structure", rows["name"])
