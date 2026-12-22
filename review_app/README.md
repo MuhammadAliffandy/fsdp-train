@@ -164,8 +164,14 @@ Enter a reviewer ID to save a draft or download the latest saved mask.
 Each draft has a native-grid NIfTI and provenance JSON under
 `outputs/private/joint17_mask_drafts/`, or the directory in
 `JOINT17_EDIT_DIR`. The original masks and benchmark scores stay intact.
-The public ngrok viewer remains read-only. Drafts from the current test
-cohort must stay outside training for the current benchmark.
+The public ngrok viewer is read-only by default. For an open editor test
+with scans cleared for public release, set `JOINT17_PUBLIC_EDIT=1` when
+starting `run_ngrok.sh`. The same link then exposes **Edit masks** and
+**Save draft**. Case names stay numbered. Anyone with the link can submit
+an unverified draft under `outputs/private/joint17_public_test_drafts/`.
+The open test keeps draft downloads and review decisions in the private
+workflow. Drafts from the current test cohort must stay outside training
+for the current benchmark.
 
 ## Appearance
 

@@ -1,4 +1,4 @@
-"""Private Streamlit controls for manual Joint17 mask corrections."""
+"""Streamlit controls for manual Joint17 mask corrections."""
 from base64 import b64encode
 from io import BytesIO
 from pathlib import Path
@@ -110,8 +110,10 @@ def draw_3d(volumes, mask, label, center, radius, key):
     st.plotly_chart(fig, width="stretch", key=key)
 
 
-def edit_case(volumes, prediction_path, stamp, case_id, checkpoint, names, reviewer, output):
-    key = f"editor-{case_id}-{checkpoint[:12]}-{stamp}"
+def edit_case(volumes, prediction_path, stamp, case_id, checkpoint, names, reviewer, output, *, public_case=None):
+    key = f"editor-{public_case or case_id}-{checkpoint[:12]}-{stamp}"
+    if public_case:
+        st.caption("Open testing. Saved edits are stored as test drafts for the study team.")
     state = st.session_state.get(key)
     if state is None:
         state = {"mask": volumes.prediction.astype(np.uint8, copy=True), "undo": [], "saved": None}
@@ -133,13 +135,15 @@ def edit_case(volumes, prediction_path, stamp, case_id, checkpoint, names, revie
         if st.button("Save draft", type="primary", disabled=not reviewer, key=f"{key}-save"):
             try:
                 state["saved"] = save_draft(output, prediction_path, mask, checkpoint, case_id, reviewer)
-            except (OSError, RuntimeError, ValueError) as error:
+            except ValueError as error:
                 st.error(str(error))
+            except (OSError, RuntimeError):
+                st.error("The draft could not be saved. Ask the study team to check the server.")
             else:
                 st.success("Draft saved with its review provenance.")
     if not reviewer:
         st.caption("Enter a reviewer ID to save a draft.")
-    if state["saved"] is not None:
+    if state["saved"] is not None and public_case is None:
         latest = state["saved"]
         st.download_button("Download saved mask", (latest / "mask.nii.gz").read_bytes(),
                            file_name=f"joint17-draft-{latest.name}.nii.gz", mime="application/gzip",
