@@ -2,9 +2,8 @@
 
 Compare Joint17 with 3D U-Net, nnU-Net v2 3D full-resolution, MedNeXt,
 and Swin UNETR on the same 20 held-out patients. Report bilateral FSDP
-and the 15 non-FSDP structures separately. The local workspace has the
-frozen test metrics and one complete CT example. Training and inference
-for the four new multiclass baselines need the DGX cohort.
+and the 15 non-FSDP structures separately. The completed DGX benchmark
+is documented below.
 
 ## Study design
 
@@ -113,8 +112,6 @@ tail -n 40 -F logs/joint17_baselines/test.log
 ```
 
 Results are written to `outputs/private/joint17_baselines/comparison/`.
-The runner and data paths are configured locally. Actual training,
-checkpoint selection, and baseline scores still require DGX execution.
 
 ## Score externally produced predictions
 
@@ -142,10 +139,139 @@ python scripts/score_joint17_comparison.py \
 The scorer checks the frozen GT and Joint17 mask hashes, native geometry
 and label IDs, and the reference metric values. It writes
 `comparison.csv`, `per_patient.csv`, `per_structure.csv`, and
-`summary.json` in a new private output folder. The four new model scores
-are pending training and DGX inference.
+`summary.json` in a new private output folder.
 
 `per_structure.csv` includes voxel counts for true positives, false
 positives, false negatives, and true negatives. HD95 averages include only
 defined values. Rescore saved masks into a new output folder to expand
 an earlier report without running inference again.
+
+## Test results, 22 December 2026
+
+The DGX `summary.json` and supplied `comparison.csv` cover the same 20
+held-out patients, with zero optimizer updates during evaluation.
+The four automatic pipelines received CT alone. The Joint17 pipeline
+uses SAM-Med3D Turbo with 3D CNN refinement and received the classes
+present in ground truth (GT), GT-derived regions of interest, and five
+GT-guided corrective points per class.
+
+The current results cover five model/protocol combinations. The follow-up
+below produces the five remaining combinations on the same test cohort.
+
+All scores are percentages except HD95, which is in millimetres.
+SD denotes Surface Dice. Counts per model were 20 bilateral FSDP masks,
+151 non-FSDP masks, and 191 masks across all annotated labels. All scored
+masks had a nonempty prediction and were evaluable for HD95. Voxel accuracy
+is dominated by background in this cohort.
+
+### CT-only results
+
+#### Bilateral FSDP
+
+| Model | Protocol | Volume Dice | SD 0.5 mm | SD 1 mm | Voxel accuracy | Precision | Recall | Specificity | IoU | HD95 (mm) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3D U-Net | CT-only | 17.65 | 38.04 | 48.06 | 99.9938 | 16.49 | 20.62 | 99.9964 | 10.00 | 57.95 |
+| nnU-Net 3D | CT-only | 19.50 | 36.98 | 44.88 | 99.9937 | 17.72 | 23.27 | 99.9962 | 11.34 | 72.45 |
+| MedNeXt | CT-only | 14.99 | 28.09 | 34.76 | 99.9915 | 11.75 | 25.92 | 99.9939 | 8.47 | 113.42 |
+| Swin UNETR | CT-only | 16.32 | 32.77 | 40.89 | 99.9953 | 19.68 | 15.85 | 99.9980 | 9.44 | 81.61 |
+
+#### Non-FSDP
+
+| Model | Protocol | Volume Dice | SD 0.5 mm | SD 1 mm | Voxel accuracy | Precision | Recall | Specificity | IoU | HD95 (mm) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3D U-Net | CT-only | 37.47 | 36.47 | 42.96 | 99.9918 | 42.42 | 45.41 | 99.9970 | 25.90 | 92.96 |
+| nnU-Net 3D | CT-only | 17.54 | 17.70 | 19.72 | 99.9823 | 15.89 | 32.45 | 99.9884 | 11.52 | 85.12 |
+| MedNeXt | CT-only | 40.91 | 40.25 | 45.26 | 99.9917 | 41.03 | 50.78 | 99.9959 | 29.76 | 92.67 |
+| Swin UNETR | CT-only | 30.49 | 26.59 | 29.69 | 99.9864 | 27.64 | 51.47 | 99.9909 | 21.07 | 112.57 |
+
+#### All annotated labels
+
+| Model | Protocol | Volume Dice | SD 0.5 mm | SD 1 mm | Voxel accuracy | Precision | Recall | Specificity | IoU | HD95 (mm) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3D U-Net | CT-only | 33.05 | 36.68 | 43.92 | 99.9929 | 36.87 | 39.97 | 99.9972 | 22.40 | 84.35 |
+| nnU-Net 3D | CT-only | 16.27 | 18.69 | 21.25 | 99.9854 | 14.95 | 28.37 | 99.9904 | 10.51 | 80.55 |
+| MedNeXt | CT-only | 35.15 | 37.46 | 42.85 | 99.9926 | 34.67 | 45.16 | 99.9961 | 25.06 | 95.09 |
+| Swin UNETR | CT-only | 27.32 | 27.82 | 32.05 | 99.9888 | 25.82 | 43.64 | 99.9927 | 18.50 | 103.68 |
+
+Among CT-only pipelines, nnU-Net 3D had the highest bilateral FSDP
+Volume Dice (19.50%). 3D U-Net led on bilateral FSDP Surface Dice at both
+tolerances and had the lowest bilateral FSDP HD95 (57.95 mm). MedNeXt
+had the highest Volume Dice for non-FSDP (40.91%) and for all annotated
+labels (35.15%). These rankings are descriptive for this test cohort.
+
+### Joint17 GT-assisted reference
+
+| Group | Volume Dice | SD 0.5 mm | SD 1 mm | Voxel accuracy | Precision | Recall | Specificity | IoU | HD95 (mm) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bilateral FSDP | 42.23 | 72.42 | 82.61 | 99.9962 | 42.49 | 44.42 | 99.9979 | 27.31 | 3.12 |
+| Non-FSDP | 85.26 | 92.42 | 96.42 | 99.9978 | 86.04 | 85.90 | 99.9990 | 75.18 | 1.08 |
+| All annotated labels | 75.99 | 88.10 | 93.45 | 99.9979 | 76.76 | 77.15 | 99.9990 | 64.93 | 1.53 |
+
+## Follow-up benchmark with both inference protocols
+
+| Model | CT-only | GT-assisted |
+| --- | --- | --- |
+| 3D U-Net | Available | DGX run pending |
+| nnU-Net 3D | Available | DGX run pending |
+| MedNeXt | Available | DGX run pending |
+| Swin UNETR | Available | DGX run pending |
+| Joint17 | DGX run pending | Available |
+
+Both comparisons use the same 20 held-out CTs, label IDs, native-grid
+metrics, and patient-level aggregation. The published comparison should
+give each protocol its own table and ranking.
+
+- **CT-only.** Reuse the four existing baseline masks. Run Joint17 as a
+  cascade with frozen 3D U-Net CT predictions providing class proposals,
+  ROI locations, and pseudo prompts. For each proposed structure Joint17
+  uses the largest connected proposal as its guide. A proposal that
+  disappears when resampled stays available as a fallback in background
+  voxels. Test annotations enter the scoring stage. Report the row as
+  **Joint17 + 3D U-Net proposals**.
+- **GT-assisted.** Reuse the frozen prompt-native Joint17 result. The
+  four baseline pipelines each start from their existing segmentation
+  restricted to the Joint17 class ROI. Each receives the GT-present
+  class list and uses the same ROI, valid region, adaptive oracle rule,
+  random seed, and five-click budget per class as Joint17. For these
+  four models a shared deterministic adapter applies each positive or
+  negative click as a local signed correction within 3 mm. Adaptive
+  click coordinates depend on each model's errors. The results measure
+  full pipelines with comparable GT access. The baseline adapters and
+  Joint17's prompt decoder implement different responses to each click.
+- **Validation and reporting.** Freeze the policy before the follow-up
+  test run and exercise the cascade and adapter on the ten validation
+  cases. The test run reuses the frozen checkpoints and verifies that
+  historical results reproduce. The follow-up was designed after
+  reviewing the initial results on these 20 cases. Report it as a
+  follow-up on the same cohort.
+
+### Run on DGX
+
+Use the existing `joint17-bench` environment and the original baseline
+run root with its development data, checkpoints, native predictions,
+and comparison JSON. Once the updated scripts are on DGX, launch
+validation followed by the test. Export `GPU_ID` with the physical GPU
+index allocated for this benchmark.
+
+```bash
+cd ~/raid/Clara/fsdp-train
+conda activate joint17-bench
+mkdir -p logs/joint17_baselines
+nohup bash -c '
+  set -euo pipefail
+  matched_gpu="$(python scripts/fsdp_research_gpu.py \
+    --gpu-id "${GPU_ID:?Set GPU_ID to the allocated GPU}" --min-free-gib 48 \
+    --output logs/joint17_baselines/matched_gpu.json)"
+  export CUDA_VISIBLE_DEVICES="$matched_gpu"
+  python -u scripts/run_joint17_matched.py validate
+  python -u scripts/run_joint17_matched.py test
+' >logs/joint17_baselines/matched_protocols.log 2>&1 </dev/null &
+```
+
+The workflow saves verified case checkpoints in
+`outputs/private/joint17_baselines/matched_protocols_v1/`. After an
+interrupted test, rerun the test stage on the same GPU allocation and
+output path to resume those checkpoints. The run publishes
+`comparison/ct_only.csv`, `comparison/gt_assisted.csv`, per-patient and
+per-structure CSVs, and `protocols.json` after the full score succeeds.
+Each protocol table contains five pipelines and three metric groups.

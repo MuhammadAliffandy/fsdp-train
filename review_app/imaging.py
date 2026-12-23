@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import plotly.graph_objects as go
 from PIL import Image, ImageDraw, ImageFont
 import SimpleITK as sitk
 import streamlit as st
@@ -12,6 +13,7 @@ from fsdp_connectivity import FSDP, repair
 
 
 PLANES = {"Axial": 0, "Coronal": 1, "Sagittal": 2}
+CT_CONTEXT_OPTIONS = ("3D CT", "Off")
 WINDOWS = {"Wide CT": (-1200, 1200), "Soft tissue": (-160, 240), "Bone": (-450, 1950)}
 COLORS = {
     1: "#00D4E8", 2: "#AEC7E8", 3: "#FF7F0E", 4: "#FFBB78", 5: "#2CA02C",
@@ -206,3 +208,20 @@ def ct_density_surface(paths, stamps):
         for index, axis in enumerate(axes)
     ])
     return physical_points(volume, native).astype(np.float32), faces
+
+
+def ct_context_trace(paths, stamps, background, *, opacity_key=None):
+    """Display the same registered CT bone preview in review and edit views."""
+    if background != "3D CT":
+        return None
+    mesh = ct_density_surface(paths, stamps)
+    if mesh is None:
+        st.info("A 3D bone preview is unavailable for this scan. Open CT slices to see the original image.")
+        return None
+    points, faces = mesh
+    x, y, z = points.T
+    i, j, k = faces.T
+    opacity = st.slider("CT opacity", min_value=.10, max_value=.80, value=.25, step=.05, key=opacity_key)
+    st.caption("Bone surface preview from the original scan, within the area captured by CT.")
+    return go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color="#BEC9CD", opacity=opacity,
+                     name="CT bone surface", showlegend=True, hoverinfo="skip")

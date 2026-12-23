@@ -18,6 +18,8 @@ COUNT_FIELDS = ("scored_masks", "empty_predictions", "hd95_evaluable_masks")
 GROUPS = ("fsdp_bilateral", "non_fsdp", "all_labels")
 FSDP = (1, 9)
 ASSISTED = "joint17_assisted"
+CT_ONLY = "ct_only"
+GT_ASSISTED = "ground_truth_roi_and_five_points"
 
 
 def read_json(path):
@@ -111,13 +113,46 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def evaluate(test_root, predictions_root, output, surface_function):
+def prediction_sets(predictions_root, matched_root):
+    automatic = [(model, CT_ONLY, predictions_root / model) for model in MODELS]
+    if matched_root is None:
+        return [*automatic, (ASSISTED, GT_ASSISTED, None)]
+    automatic.append(("joint17", CT_ONLY, matched_root / CT_ONLY / "joint17"))
+    assisted = [(model, GT_ASSISTED, matched_root / "gt_assisted" / model) for model in MODELS]
+    return [*automatic, *assisted, ("joint17", GT_ASSISTED, None)]
+
+
+def reproduce_baselines(model_rows, historical):
+    if not (historical["complete"] and historical["split"] == "test"
+            and historical["patients"] == 20 and historical["optimizer_updates"] == 0):
+        raise ValueError("Expected the completed CT-only baseline reference")
+    originals = {(row["model"], row["group"]): row for row in historical["results"]
+                 if row["protocol"] == CT_ONLY and row["model"] in MODELS}
+    if set(originals) != {(model, group) for model in MODELS for group in GROUPS}:
+        raise ValueError("Historical CT-only baseline coverage differs")
+    for row in model_rows:
+        if row["protocol"] != CT_ONLY or row["model"] not in MODELS:
+            continue
+        original = originals[(row["model"], row["group"])]
+        if row["patients"] != original["patients"] or any(
+            row[field] != original[field]
+            and (row[field] is None or original[field] is None
+                 or not np.isclose(row[field], original[field], atol=1e-6, rtol=0))
+            for field in (*FIELDS, *COUNT_FIELDS)
+        ):
+            raise ValueError(f"Historical CT-only scores differ for {row['model']}/{row['group']}")
+
+
+def evaluate(test_root, predictions_root, output, surface_function, *,
+             matched_root=None, baseline_reference=None):
+    if (matched_root is None) != (baseline_reference is None):
+        raise ValueError("Matched scoring requires both the new masks and the historical baseline report")
     benchmark, cases = cohort(test_root)
+    runs = prediction_sets(predictions_root, matched_root)
     expected = {f"{row['case']}.nii.gz" for row in cases}
-    for model in MODELS:
-        observed = {path.name for path in (predictions_root / model).glob("*.nii.gz")}
-        if observed != expected:
-            raise ValueError(f"{model}: expected exactly 20 NIfTI masks named test_01 through test_20")
+    for model, protocol, mask_dir in runs:
+        if mask_dir is not None and {path.name for path in mask_dir.glob("*.nii.gz")} != expected:
+            raise ValueError(f"{model}/{protocol}: expected exactly 20 masks named test_01 through test_20")
     patient_rows, class_rows = [], []
     for record in cases:
         case, source = record["case"], record["original_ct_id"]
@@ -140,14 +175,13 @@ def evaluate(test_root, predictions_root, output, surface_function):
             raise ValueError(f"{case}: reference and CT geometry differ")
         if not gt_labels or list(gt_labels) != provenance["gt_labels"]:
             raise ValueError(f"{case}: test reference labels differ")
-        for model in (*MODELS, ASSISTED):
-            path = assisted_file if model == ASSISTED else predictions_root / model / f"{case}.nii.gz"
+        for model, protocol, mask_dir in runs:
+            path = assisted_file if mask_dir is None else mask_dir / f"{case}.nii.gz"
             try:
                 _, prediction, predicted_labels = read_mask(path, reference)
                 groups, by_label = compare_masks(truth, prediction, reference.GetSpacing(), gt_labels, surface_function)
             except (ValueError, RuntimeError) as exc:
                 raise ValueError(f"{case}/{model}: failed native-grid scoring") from exc
-            protocol = "ground_truth_roi_and_five_points" if model == ASSISTED else "ct_only"
             extra = " ".join(map(str, sorted(set(predicted_labels) - set(gt_labels))))
             for group, metrics in groups.items():
                 if metrics is not None:
@@ -155,21 +189,27 @@ def evaluate(test_root, predictions_root, output, surface_function):
                                              labels_predicted_without_reference=extra, **metrics))
             class_rows.extend(dict(model=model, protocol=protocol, case=case, label=label, **metrics)
                               for label, metrics in by_label.items())
-        print(f"{case}: five prediction sets scored", flush=True)
+        print(f"{case}: {len(runs)} prediction sets scored", flush=True)
     model_rows = []
-    for model in (*MODELS, ASSISTED):
+    for model, protocol, mask_dir in runs:
         for group in GROUPS:
-            rows = [row for row in patient_rows if row["model"] == model and row["group"] == group]
+            rows = [row for row in patient_rows if row["model"] == model
+                    and row["protocol"] == protocol and row["group"] == group]
             if not rows:
                 raise ValueError(f"No evaluable cases for {model}/{group}")
             average = aggregate(rows)
-            if model == ASSISTED and any(not np.isclose(average[field], benchmark["metrics"][group][field], atol=1e-6, rtol=0)
+            if mask_dir is None and any(not np.isclose(average[field], benchmark["metrics"][group][field], atol=1e-6, rtol=0)
                                          for field in BASELINE_FIELDS):
                 raise ValueError(f"Assisted reference metrics do not reproduce in {group}")
-            model_rows.append(dict(model=model, protocol=rows[0]["protocol"], group=group,
+            model_rows.append(dict(model=model, protocol=protocol, group=group,
                                    patients=len(rows), **average))
+    if baseline_reference is not None:
+        reproduce_baselines(model_rows, baseline_reference)
     output.mkdir(parents=True, exist_ok=False)
     write_csv(output / "comparison.csv", model_rows)
+    if matched_root is not None:
+        write_csv(output / "ct_only.csv", [row for row in model_rows if row["protocol"] == CT_ONLY])
+        write_csv(output / "gt_assisted.csv", [row for row in model_rows if row["protocol"] == GT_ASSISTED])
     write_csv(output / "per_patient.csv", patient_rows)
     write_csv(output / "per_structure.csv", class_rows)
     (output / "summary.json").write_text(json.dumps({

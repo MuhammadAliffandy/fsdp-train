@@ -158,7 +158,12 @@ From the private viewer, open a case and choose **Edit masks**. It starts
 from the saved model mask. Choose a structure and paint or erase using
 the **2D disk** brush on a CT slice. **3D sphere** applies a spherical
 change across slices. Position it on the CT slice and check the 3D brush
-preview before applying it. **Undo stroke** restores the previous change.
+preview before applying it. Use **Zoom** and scroll the slice to inspect
+details at larger scales. **Reset zoom** returns to 100%. In the 3D brush
+preview, choose **3D CT** to see the bone surface alongside the edited
+structure, or **Off** to see the edited structure and brush alone.
+**CT opacity** controls visibility through the bone preview. **Undo stroke**
+restores the previous change.
 
 Enter a reviewer ID to save a draft or download the latest saved mask.
 Each draft has a native-grid NIfTI and provenance JSON under

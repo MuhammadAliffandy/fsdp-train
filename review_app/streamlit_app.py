@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from imaging import (COLORS, PLANES, WINDOWS, ct_density_surface, load_volumes,
+from imaging import (COLORS, CT_CONTEXT_OPTIONS, PLANES, WINDOWS, ct_context_trace, load_volumes,
                      select_slice, slice_panels, surfaces)
 from review_data import DECISIONS, get_reviews, load_cohort, save_review, volume_paths
 
@@ -278,7 +278,7 @@ if view == "Edit masks" and (not PUBLIC_VIEW or PUBLIC_EDIT):
     from mask_editor import edit_case
 
     names_all = classes.drop_duplicates("label").set_index("label")["name"].to_dict()
-    edit_case(volumes, paths[2], volume_stamps[2], case_id, checkpoint, names_all, reviewer,
+    edit_case(volumes, paths, volume_stamps, case_id, checkpoint, names_all, reviewer,
               PUBLIC_EDIT_ROOT if PUBLIC_EDIT else EDIT_ROOT,
               public_case=case_name if PUBLIC_EDIT else None)
 elif not shown:
@@ -322,21 +322,9 @@ else:
         with st.container(horizontal=True, vertical_alignment="bottom"):
             source = st.segmented_control("Show in 3D", ("Prediction", "Reference"),
                                           default="Prediction", required=True)
-            background = st.segmented_control("CT context", ("3D CT", "Off"),
+            background = st.segmented_control("CT context", CT_CONTEXT_OPTIONS,
                                               default="3D CT", required=True)
-        context = None
-        if background == "3D CT":
-            mesh = ct_density_surface(paths, volume_stamps)
-            if mesh is None:
-                st.info("A 3D bone preview is unavailable for this scan. Open CT slices to see the original image.")
-            else:
-                points, faces = mesh
-                x, y, z = points.T
-                i, j, k = faces.T
-                opacity = st.slider("CT opacity", min_value=.10, max_value=.80, value=.25, step=.05)
-                context = go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color="#BEC9CD", opacity=opacity,
-                                    name="CT bone surface", showlegend=True, hoverinfo="skip")
-                st.caption("Bone surface preview from the original scan, within the area captured by CT.")
+        context = ct_context_trace(paths, volume_stamps, background)
         render_surfaces(paths, volume_stamps, source, shown, names, case_name, context)
     else:
         structure_table(metric_data.loc[list(shown)])

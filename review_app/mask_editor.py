@@ -8,21 +8,52 @@ from PIL import Image
 import plotly.graph_objects as go
 import streamlit as st
 
-from imaging import COLORS, PALETTE, PLANES, mask_mesh, physical_points
+from imaging import COLORS, CT_CONTEXT_OPTIONS, PALETTE, PLANES, ct_context_trace, mask_mesh, physical_points
 from mask_edits import apply_brush, save_draft
 
 
 PAINT_CANVAS = st.components.v2.component(
     "joint17.mask_paint",
-    html='<img alt="CT slice and current mask" draggable="false">',
+    html='<div class="ct-viewport" role="region" aria-label="CT slice viewport" tabindex="0">'
+         '<img alt="CT slice and current mask" draggable="false"></div>',
     css="""
-img { display: block; max-width: 100%; margin: auto; cursor: crosshair; touch-action: none; }
+.ct-viewport { container-type: inline-size; max-height: 600px; overflow: auto; }
+img {
+  display: block;
+  width: calc(min(var(--image-width), 100cqw) * var(--zoom));
+  max-width: none;
+  height: auto;
+  margin-inline: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
 """,
     js="""
 export default function ({data, parentElement, setTriggerValue}) {
-  const image = parentElement.querySelector("img");
+  const viewport = parentElement.querySelector(".ct-viewport");
+  const image = viewport.querySelector("img");
+  const previousZoom = Number(viewport.dataset.zoom || 100);
+  const view = viewport.getBoundingClientRect();
+  const original = image.getBoundingClientRect();
+  const focusX = original.width ? (view.left + viewport.clientWidth / 2 - original.left) / original.width : 0.5;
+  const focusY = original.height ? (view.top + viewport.clientHeight / 2 - original.top) / original.height : 0.5;
+  viewport.dataset.zoom = String(data.zoom);
+  image.style.setProperty("--image-width", data.width + "px");
+  image.style.setProperty("--zoom", data.zoom / 100);
   image.src = data.image;
-  image.width = data.width;
+
+  if (previousZoom !== data.zoom) {
+    function restoreFocus() {
+      if (Number(viewport.dataset.zoom) !== data.zoom) return;
+      const box = image.getBoundingClientRect();
+      const frame = viewport.getBoundingClientRect();
+      viewport.scrollLeft += box.left + focusX * box.width - frame.left - viewport.clientWidth / 2;
+      viewport.scrollTop += box.top + focusY * box.height - frame.top - viewport.clientHeight / 2;
+    }
+    if (image.complete && image.naturalWidth) restoreFocus();
+    else image.addEventListener("load", restoreFocus, {once: true});
+  }
+
   let stroke = null;
   function point(event) {
     const box = image.getBoundingClientRect();
@@ -89,7 +120,7 @@ def stroke_centres(payload, shape, axis, index):
     return np.insert(np.unique(np.concatenate(segments), axis=0), axis, index, axis=1)
 
 
-def draw_3d(volumes, mask, label, center, radius, key):
+def draw_3d(volumes, mask, label, center, radius, key, context=None):
     fig = go.Figure()
     mesh = mask_mesh(volumes, mask == label)
     if mesh is not None:
@@ -104,14 +135,17 @@ def draw_3d(volumes, mask, label, center, radius, key):
         x, y, z = ring.T
         fig.add_trace(go.Scatter3d(x=x, y=y, z=z, mode="lines", line=dict(color="#FFB02E", width=5),
                                    hoverinfo="skip", showlegend=False))
+    if context is not None:
+        fig.add_trace(context)
     fig.update_layout(height=420, showlegend=False, uirevision=key, margin=dict(l=0, r=0, t=0, b=0),
                       scene=dict(aspectmode="data", bgcolor="#17262D", xaxis_visible=False,
                                  yaxis_visible=False, zaxis_visible=False))
-    st.plotly_chart(fig, width="stretch", key=key)
+    st.plotly_chart(fig, width="stretch", key=key, config={"displaylogo": False, "scrollZoom": True})
 
 
-def edit_case(volumes, prediction_path, stamp, case_id, checkpoint, names, reviewer, output, *, public_case=None):
-    key = f"editor-{public_case or case_id}-{checkpoint[:12]}-{stamp}"
+def edit_case(volumes, paths, stamps, case_id, checkpoint, names, reviewer, output, *, public_case=None):
+    prediction_path = paths[2]
+    key = f"editor-{public_case or case_id}-{checkpoint[:12]}-{stamps[2]}"
     if public_case:
         st.caption("Open testing. Saved edits are stored as test drafts for the study team.")
     state = st.session_state.get(key)
@@ -160,9 +194,17 @@ def edit_case(volumes, prediction_path, stamp, case_id, checkpoint, names, revie
             st.session_state[coordinate] = int(value)
     index = st.slider(f"{plane} slice", 0, mask.shape[axis] - 1,
                       key=center_keys[axis]) if mask.shape[axis] > 1 else 0
+    zoom_key = f"{key}-zoom"
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        zoom = st.slider("Zoom", 100, 400, step=5, format="%d%%", key=zoom_key, width="stretch")
+        st.button("Reset zoom", icon=":material/zoom_out_map:", on_click=st.session_state.__setitem__,
+                  args=(zoom_key, 100), disabled=zoom == 100, key=f"{key}-zoom-reset")
+    if zoom > 100:
+        st.caption("Scroll the zoomed image to pan.")
     position_only = mode == "3D sphere"
     data, width = slice_image(volumes, mask, axis, index, label)
-    component = PAINT_CANVAS(data={"image": data, "width": width, "slice": index, "positionOnly": position_only},
+    component = PAINT_CANVAS(data={"image": data, "width": width, "slice": index,
+                                   "positionOnly": position_only, "zoom": zoom},
                              key=f"{key}-image-{axis}", on_stroke_change=lambda: None)
     centres = None
     if component.stroke is not None:
@@ -178,7 +220,10 @@ def edit_case(volumes, prediction_path, stamp, case_id, checkpoint, names, revie
             st.info(str(error))
     if position_only:
         center = [index if dim == axis else st.session_state[center_keys[dim]] for dim in range(3)]
-        draw_3d(volumes, mask, label, center, radius, f"{key}-brush-preview")
+        background = st.segmented_control("CT context", CT_CONTEXT_OPTIONS,
+                                          default="3D CT", required=True, key=f"{key}-ct-context")
+        context = ct_context_trace(paths, stamps, background, opacity_key=f"{key}-ct-opacity")
+        draw_3d(volumes, mask, label, center, radius, f"{key}-brush-preview", context)
         st.caption("Click the CT slice to position the sphere. Change slices to move it through the volume.")
         if st.button("Apply 3D brush", key=f"{key}-sphere"):
             centres = [center]
